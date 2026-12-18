@@ -179,7 +179,15 @@ async fn discovers_multiple_pages_and_sends_one_scoped_structured_turn() -> Resu
         events.lock().unwrap().as_slice(),
         [
             Update::Dispatched,
+            Update::Usage {
+                input: 20,
+                output: 0
+            },
             Update::Text { .. },
+            Update::Usage {
+                input: 20,
+                output: 5
+            },
             Update::Available { available: true },
             Update::Usage {
                 input: 20,
@@ -262,7 +270,14 @@ async fn cancellation_before_dispatch_and_during_stream_never_accepts_partial_te
     assert_eq!(server.await??.len(), 1);
     assert!(matches!(
         events.lock().unwrap().as_slice(),
-        [Update::Dispatched, Update::Text { .. }]
+        [
+            Update::Dispatched,
+            Update::Usage {
+                input: 20,
+                output: 0
+            },
+            Update::Text { .. }
+        ]
     ));
     Ok(())
 }

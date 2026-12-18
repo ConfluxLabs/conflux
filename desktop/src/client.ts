@@ -2,6 +2,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 type MapOf<T> = Record<string, T>;
+export type TokenTotals = {
+  calls:number; input:number; output:number; unreported:number; since:number; updated:number;
+};
+export type SubscriptionLimits = {
+  authenticated:boolean; included:boolean; primary:number|null; secondary:number|null;
+  resets_at:number|null; secondary_resets_at:number|null;
+  primary_minutes:number|null; secondary_minutes:number|null;
+};
+export type AccountUsage = {
+  tokens:TokenTotals;
+  subscription:{at:number;status:SubscriptionLimits}|null;
+  fresh:boolean; routine:boolean; directed:boolean;
+};
 export type Page = 'Organization' | 'Projects' | 'Workforce' | 'Task board' | 'Communications'
   | 'Reviews' | 'Intelligence' | 'Resources' | 'Memory' | 'Control center';
 export type Dialog = 'providers' | 'allocation' | 'licenses' | 'ollama' | 'guide' | 'relocate' | 'revisions' | 'cargo' | 'create' | 'join' | 'invite' | 'setup' | 'objective' | 'steer' | 'plan'
@@ -109,9 +122,11 @@ export type HostLimits=Pick<GuestLimits,'cores'|'memory_mib'|'disk_mib'|'pids'|'
 export interface ResourceLimits {
   guest:GuestLimits; max_generations:number; max_tokens:number; max_sync_mib:number; max_cache_mib:number
 }
+export const agentProviders = ['codex','claude','cursor','local'] as const;
 export interface Contribution {
   enabled:boolean;idle_seconds:number;allow_battery:boolean;headless:boolean;max_cpu_percent:number;
-  max_gpu_percent:number;max_celsius:number;min_free_mib:number;slots:number;utc_hours:number[]
+  max_gpu_percent:number;max_celsius:number;min_free_mib:number;slots:number;utc_hours:number[];
+  provider_slots?:MapOf<number>
 }
 export interface View {
   project:string;spec:Spec;paused:boolean;project_paused:boolean;organization_paused:boolean;epoch:number;snapshot:{manifest:string;bytes:number}|null;
@@ -171,15 +186,16 @@ export interface Snapshot {
   metrics:MapOf<number>;waiting:MapOf<string[]>;bids:{task:string;agent:string;score:number;probability:number;exploring:boolean;estimated_tokens:number;estimated_seconds:number;first_pass:number;review_effort:number;funding:{route:'local'|'included'|'metered';scarcity:number}}[];
   model_usage:{agent:string;model:string;provider:string;activity:string;calls:number;failures:number;interruptions:number;
     input:number;output:number;unreported:number;millis:number;peak_mib:number;updated:number}[];
-  jobs:{key:string;project:string;task:string|null;agent:string|null;started:number;label:string;
+  jobs:{key:string;project:string;task:string|null;agent:string|null;started:number;label:string;provider?:string|null;
     reserved?:{memory_mib:number;disk_mib:number}|null;
     operation?:{kind:string;review?:boolean;objective?:string;candidate?:string;attempt?:string};
     progress?:{phase?:string|null;step?:string|null;transfer?:{limit:number;used:number;source_files:number;source_bytes:number;last_transfer:number|null}|null;turns:number;response_bytes:number;usage:{tools:number;input:number;output:number;millis:number;peak_mib:number}}|null}[];
   history:{time:number;id:string;author:string;epoch:number;sequence:number;summary:string}[];
   activity:{time:number;project:string;message:string;error:boolean}[];
+  account_usage?:MapOf<AccountUsage>;
   accounts:MapOf<{capacity:number;spent:number;reserve_percent:number;emergency_percent:number;outstanding:MapOf<unknown>;
     cap_micros:number;billed_micros:number;reset:number|null;estimated:boolean}>;
-  bindings:{id:string;agent:string;provider:string;model:string;review_benchmark?:ReviewBenchmark|null;retry_at?:number|null;retry_threads?:number|null;load_ms?:number|null;gpu:boolean;benchmark:{at:number;load_ms:number;peak_mib:number;millis:number;generated:number;passed:string[];failed:string[]}|null;disabled:boolean;budget:boolean;directed_budget?:boolean;skills:string[];projects:string[];account:string|null}[];
+  bindings:{id:string;agent:string;registered?:boolean;provider:string;model:string;review_benchmark?:ReviewBenchmark|null;retry_at?:number|null;retry_threads?:number|null;load_ms?:number|null;gpu:boolean;benchmark:{at:number;load_ms:number;peak_mib:number;millis:number;generated:number;passed:string[];failed:string[]}|null;disabled:boolean;budget:boolean;directed_budget?:boolean;skills:string[];projects:string[];account:string|null}[];
   local_backend:'cpu'|'metal'|'cuda';contribution:Contribution;resource_limits:ResourceLimits;limits_hash:string;assigned:boolean;enrolled:boolean;shared_sources?:boolean;replicated_input:boolean;example:boolean;validation:boolean;blocked:string|null;automatic_guest_blocked?:string|null;disk_bytes:number;cache_mib:number;artifact_bytes:number;cache_disk_allowance?:number;sync_mib:number;missing:string[];
   catalog:LocalModel[];
   project_focus?:FocusReport;

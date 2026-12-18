@@ -9,6 +9,8 @@ use conflux_publisher::Enrollment;
 use conflux_store::Exposure;
 use std::collections::BTreeSet;
 
+pub(crate) const MAX_BINDINGS: usize = 128;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
@@ -154,7 +156,7 @@ impl Settings {
         ensure!(
             (1..=20).contains(&self.max_generations)
                 && (128..=8192).contains(&self.max_tokens)
-                && self.bindings.len() <= 128
+                && self.bindings.len() <= MAX_BINDINGS
                 && self.projects.len() <= 256,
             "invalid node limits"
         );
@@ -294,6 +296,7 @@ pub(crate) fn quote(
         return Ok((Exposure::default(), Funding::LOCAL));
     };
     let ledger = db.allowance(account)?;
+    let pressure = crate::providers::usage::window_pressure(db, b, &ledger, urgent, at)?;
     let mut cost = Exposure {
         units: 1,
         micros: 0,
@@ -311,13 +314,14 @@ pub(crate) fn quote(
         .reset
         .filter(|_| !ledger.estimated)
         .map(|end| (ledger.start, end));
-    let funding = Funding::account(
+    let mut funding = Funding::account(
         ledger.available(at, urgent).units,
         ledger.capacity,
         window,
         at,
         cost.micros != 0,
     );
+    funding.scarcity = funding.scarcity.max(pressure);
     let mut check = ledger;
     check.hold(id(), cost.clone(), at, urgent)?;
     Ok((cost, funding))

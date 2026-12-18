@@ -21,11 +21,7 @@ impl Provider for Scripted {
         let data: Value = serde_json::from_str(&p.prompt).unwrap_or(Value::Null);
         let schema = &p.schema.as_ref().unwrap()["properties"];
         let answer = if schema.get("avatar").is_some() {
-            json!(Profile {
-                name: self.name.clone(),
-                presentation: "neutral".into(),
-                avatar: Avatar::default()
-            })
+            prompts::sample_profile(&self.name)
         } else if schema.get("reply").is_some() {
             ensure!(
                 data["task"]["title"] == "Check the passenger route",

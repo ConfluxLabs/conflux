@@ -1,9 +1,10 @@
 <script lang="ts">
   import Recovery from './Recovery.svelte';
+  import AccountUsage from './AccountUsage.svelte';
   import ReviewMeasurement from './ReviewMeasurement.svelte';
   import { Laptop, CircleStop, Pause, Play, UserRoundPlus, KeyRound, Network, Cpu, Activity, HardDrive,
     Radio, ShieldCheck, RefreshCw, Gauge, ArrowRight, Fingerprint, Link2, Clock3, LockKeyhole, CircleAlert } from '@lucide/svelte';
-  import {elapsed, idleDuration, short, label, number, size, ratio, rate} from './client';
+  import {agentProviders, elapsed, idleDuration, short, label, number, size, ratio, rate} from './client';
   import type {Desk} from './workspace.svelte';
   import Badge from './Badge.svelte';
   let {ws}:Desk=$props();
@@ -214,11 +215,16 @@
       <section class="panel">
         <div class="panel-title"><h2>Account allowances</h2><ShieldCheck size={17} class="muted"/></div>
         {#each Object.entries(d.accounts) as [name,a]}
+          {@const models=d.bindings.filter(b=>b.account===name&&!b.disabled).length}
+          {@const usage=d.account_usage?.[name]}
           <div class="item"><div class="line"><strong>{name}</strong><Badge value={a.estimated?'estimate':'confirmed'}/></div>
-            <progress max={a.capacity||1} value={a.spent}></progress>
-            <dl><dt>Used</dt><dd>{a.spent} / {a.capacity}</dd><dt>Reserved target</dt><dd>{a.reserve_percent}%</dd><dt>Emergency</dt><dd>{a.emergency_percent}%</dd>
+            <small>{models===1?'1 model':number(models)+' models'} · One shared allowance</small>
+            {#if usage}<AccountUsage {usage}/>{/if}
+            <div class="line"><span>Device call limit</span><b>{number(a.spent)} / {number(a.capacity)}</b></div>
+            <progress aria-label="Device calls used" max={a.capacity||1} value={a.spent}></progress>
+            <dl><dt>Reserved target</dt><dd>{a.reserve_percent}%</dd><dt>Emergency</dt><dd>{a.emergency_percent}%</dd>
               <dt>Unsettled</dt><dd>{Object.keys(a.outstanding).length}</dd>
-              <dt>Reset</dt><dd>{a.reset?new Date(a.reset*1000).toLocaleString():'Unknown'}</dd>
+              <dt>Local window ends</dt><dd>{a.reset?new Date(a.reset*1000).toLocaleString():'Unknown'}</dd>
               <dt>Cost / limit</dt><dd>${(a.billed_micros/1e6).toFixed(2)} / ${(a.cap_micros/1e6).toFixed(2)}</dd></dl>
             <button class="text-btn" onclick={()=>ws.open('account',name)}>Account history<ArrowRight size={15}/></button>
           </div>
@@ -298,7 +304,13 @@
       <section class="panel">
         <div class="panel-title"><h2>Local contributions</h2><Badge value={limits.enabled?'enabled':'paused'}/></div>
         <p>{d.blocked||d.guest_issue||'Accepting eligible work.'} Closing the dashboard leaves permitted background jobs running.</p>
-        <dl><dt>Concurrency</dt><dd>{limits.slots}</dd><dt>Idle threshold</dt><dd>{limits.headless?'Headless':idleDuration(limits.idle_seconds)}</dd>
+        <dl><dt>Active jobs · device</dt><dd>{d.jobs.length} / {limits.slots}</dd>
+          {#if limits.provider_slots}
+            {#each agentProviders as provider}
+              <dt>{label(provider)} agents</dt><dd>{d.jobs.filter(j=>j.provider===provider).length} / {limits.provider_slots[provider]}</dd>
+            {/each}
+          {/if}
+          <dt>Idle threshold</dt><dd>{limits.headless?'Headless':idleDuration(limits.idle_seconds)}</dd>
           <dt>Weight licenses</dt><dd>{d.model_licenses?.node.join(', ')||'None'}</dd>
           <dt>Power</dt><dd>{limits.allow_battery?'Battery allowed':'AC only'}</dd><dt>CPU / GPU threshold</dt><dd>{limits.max_cpu_percent}% / {limits.max_gpu_percent}%</dd>
           <dt>Free memory floor</dt><dd>{size(limits.min_free_mib*mib)}</dd><dt>Temperature threshold</dt><dd>{limits.max_celsius} °C</dd>

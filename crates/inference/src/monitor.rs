@@ -112,6 +112,48 @@ impl Health {
     }
 }
 
+/// Node-wide ceilings across projects and billing accounts. A slot belongs
+/// to one active agent for its whole job, including tool and VM work.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderSlots {
+    pub codex: u8,
+    pub claude: u8,
+    pub cursor: u8,
+    pub local: u8,
+}
+impl Default for ProviderSlots {
+    fn default() -> Self {
+        Self {
+            codex: 1,
+            claude: 1,
+            cursor: 1,
+            local: 1,
+        }
+    }
+}
+impl ProviderSlots {
+    pub fn limit(&self, provider: &str) -> u8 {
+        match provider {
+            "codex" => self.codex,
+            "claude" => self.claude,
+            "cursor" => self.cursor,
+            "local" => self.local,
+            _ => 0,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        ensure!(
+            [self.codex, self.claude, self.cursor, self.local]
+                .iter()
+                .all(|limit| (1..=16).contains(limit)),
+            "each provider must allow between 1 and 16 active agents"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Contribution {
@@ -124,6 +166,7 @@ pub struct Contribution {
     pub max_celsius: u8,
     pub min_free_mib: u32,
     pub slots: u8,
+    pub provider_slots: ProviderSlots,
     pub utc_hours: Vec<u8>,
 }
 impl Default for Contribution {
@@ -138,12 +181,14 @@ impl Default for Contribution {
             max_celsius: 85,
             min_free_mib: 1024,
             slots: 1,
+            provider_slots: ProviderSlots::default(),
             utc_hours: (0..24).collect(),
         }
     }
 }
 impl Contribution {
     pub fn check(&self) -> Result<()> {
+        self.provider_slots.check()?;
         ensure!(
             (1..=16).contains(&self.slots)
                 && self.max_cpu_percent <= 100
@@ -410,6 +455,30 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_ceilings_default_independently_and_reject_invalid_limits() -> Result<()> {
+        let previous: Contribution = serde_json::from_str(r#"{"slots":8}"#)?;
+        assert_eq!(previous.provider_slots, ProviderSlots::default());
+        let mut edited: Contribution =
+            serde_json::from_str(r#"{"slots":3,"provider_slots":{"codex":2,"local":16}}"#)?;
+        edited.check()?;
+        assert_eq!(edited.provider_slots.limit("codex"), 2);
+        assert_eq!(edited.provider_slots.limit("local"), 16);
+        assert_eq!(edited.provider_slots.limit("claude"), 1);
+        assert_eq!(edited.provider_slots.limit("cursor"), 1);
+        assert_eq!(edited.provider_slots.limit("other"), 0);
+        assert_eq!(
+            serde_json::from_value::<Contribution>(serde_json::to_value(&edited)?)?,
+            edited
+        );
+        assert!(serde_json::from_str::<Contribution>(r#"{"provider_slots":{"other":1}}"#).is_err());
+        for bad in [0, 17, 255] {
+            edited.provider_slots.cursor = bad;
+            assert!(edited.check().is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn brief_recoveries_do_not_reload_workers() {
         let c = Contribution {

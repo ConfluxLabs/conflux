@@ -18,7 +18,11 @@ pub struct CodexStatus {
 }
 impl CodexStatus {
     pub fn allows(&self, policy: WindowPolicy, at: u64) -> bool {
-        if !self.included || policy.reserve > 100 || policy.emergency > policy.reserve {
+        if !self.authenticated
+            || !self.included
+            || policy.reserve > 100
+            || policy.emergency > policy.reserve
+        {
             return false;
         }
         let permits = |used: u64, reset: Option<u64>, minutes: Option<u64>| {
@@ -48,14 +52,17 @@ impl CodexStatus {
         let authenticated = account["account"]["type"] == "chatgpt";
         let primary = m["primary"]["usedPercent"].as_u64();
         let secondary = m["secondary"]["usedPercent"].as_u64();
+        let credits = &m["credits"];
+        // Reading limits is the only supported account action during work.
+        // Neither an elapsed timer nor a reset credit confirms ordinary use.
         let included = authenticated
             && limits["ordinaryUsageAllowed"] == true
-            && m["spendControlReached"] != true
+            && (m["spendControlReached"].is_null() || m["spendControlReached"] == false)
             && m["rateLimitReachedType"].is_null()
-            && m["credits"]["hasCredits"] != true
-            && m["credits"]["unlimited"] != true
+            && (credits.is_null()
+                || (credits["hasCredits"] == false && credits["unlimited"] == false))
             && primary.is_some_and(|v| v < 100)
-            && secondary.is_none_or(|v| v < 100);
+            && (m["secondary"].is_null() || secondary.is_some_and(|v| v < 100));
         Self {
             authenticated,
             included,
@@ -544,8 +551,16 @@ async fn turn(
             }
             "thread/tokenUsage/updated" => {
                 let total = &data["tokenUsage"]["total"];
-                input = total["inputTokens"].as_u64().unwrap_or(0);
-                output = total["outputTokens"].as_u64().unwrap_or(0);
+                // An empty or delayed event must not erase a previous count.
+                if let (Some(i), Some(o)) = (
+                    total["inputTokens"].as_u64(),
+                    total["outputTokens"].as_u64(),
+                ) && i >= input
+                    && o >= output
+                {
+                    (input, output) = (i, o);
+                    s(Update::Usage { input, output });
+                }
             }
             "turn/completed" => {
                 ensure!(
@@ -653,8 +668,108 @@ mod tests {
         assert!(!CodexStatus::read(&acct, &limits).included);
         limits["ordinaryUsageAllowed"] = json!(true);
         assert!(CodexStatus::read(&acct, &limits).included);
-        limits["rateLimits"]["credits"] = json!({"hasCredits":true});
+        limits["rateLimits"]["secondary"] = json!({"usedPercent":"unknown"});
         assert!(!CodexStatus::read(&acct, &limits).included);
+        limits["rateLimits"]["secondary"] = Value::Null;
+        for credits in [
+            json!({"hasCredits":true, "unlimited":false}),
+            json!({"hasCredits":false, "unlimited":true}),
+            json!({"hasCredits":false}),
+            json!("unknown"),
+        ] {
+            limits["rateLimits"]["credits"] = credits;
+            assert!(!CodexStatus::read(&acct, &limits).included);
+        }
+    }
+    #[test]
+    fn elapsed_reset_or_available_credit_cannot_authorize_a_turn() {
+        let account = json!({"account":{"type":"chatgpt"}});
+        let mut limits = json!({
+            "rateLimits":{"primary":{"usedPercent":0, "resetsAt":100},
+                          "credits":{"hasCredits":false,"unlimited":false}},
+            "rateLimitResetCredits":{"credits":[{"id":"fixture-secret"}]},
+        });
+        let policy = WindowPolicy::default();
+        for permission in [Value::Null, json!(false)] {
+            limits["ordinaryUsageAllowed"] = permission;
+            let status = CodexStatus::read(&account, &limits);
+            assert!(!status.allows(policy, 99) && !status.allows(policy, 101));
+            assert!(!json!(status).to_string().contains("fixture-secret"));
+        }
+        limits["ordinaryUsageAllowed"] = json!(true);
+        limits["rateLimits"]["primary"]["resetsAt"] = json!(200);
+        assert!(CodexStatus::read(&account, &limits).allows(policy, 101));
+        limits["rateLimits"]["spendControlReached"] = json!(true);
+        assert!(!CodexStatus::read(&account, &limits).allows(policy, 101));
+    }
+    #[tokio::test]
+    async fn exhausted_account_with_earned_credit_only_reads_status() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // Exercise the real stdio framing against a temporary offline server.
+        // Reject any request outside the four read-only initialization steps.
+        let home = tempfile::tempdir()?;
+        let exe = home.path().join("account-fixture");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$CODEX_HOME/received"
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}' ;;
+    *'"method":"account/rateLimits/read"'*)
+      echo '{"id":3,"result":{"ordinaryUsageAllowed":false,"rateLimitResetCredits":{"credits":[{"id":"unused"}]},"rateLimits":{"primary":{"usedPercent":100,"resetsAt":1},"secondary":{"usedPercent":15}}}}' ;;
+    *) exit 1 ;;
+  esac
+done
+"#,
+        )?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        let prompt = Prompt {
+            system: String::new(),
+            prompt: "private example".into(),
+            schema: Some(json!({"type":"object"})),
+            max_tokens: 32,
+        };
+        let error = timeout(
+            Duration::from_secs(10),
+            generate(
+                &exe,
+                home.path(),
+                "test-model",
+                &prompt,
+                &[],
+                &discard(),
+                WindowPolicy {
+                    urgent: true,
+                    ..Default::default()
+                },
+            ),
+        )
+        .await?
+        .unwrap_err();
+        assert!(error.to_string().contains("included usage unavailable"));
+        let wire = std::fs::read_to_string(home.path().join("received"))?;
+        assert!(!wire.contains("private example"));
+        let methods = wire
+            .lines()
+            .map(|line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                request["method"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "account/read",
+                "account/rateLimits/read"
+            ]
+        );
+        Ok(())
     }
     #[tokio::test]
     #[ignore = "requires a local Codex App Server binary, no login or completed turns"]

@@ -18,8 +18,73 @@ pub struct ModelUsage {
     pub peak_mib: u64,
     pub updated: u64,
 }
+/// Totals from provider responses on this device. This is telemetry only.
+/// A token count cannot settle a charge or authorize an invocation.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenTotals {
+    pub calls: u64,
+    pub unreported: u64,
+    pub input: u64,
+    pub output: u64,
+    pub since: u64,
+    pub updated: u64,
+}
+impl TokenTotals {
+    fn add(&mut self, other: &Self) {
+        self.calls = self.calls.saturating_add(other.calls);
+        self.unreported = self.unreported.saturating_add(other.unreported);
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        if self.since == 0 || other.since < self.since {
+            self.since = other.since;
+        }
+        self.updated = self.updated.max(other.updated);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountModel {
+    pub provider: String,
+    pub model: String,
+    pub tokens: TokenTotals,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct AccountUsage {
+    pub tokens: TokenTotals,
+    pub models: Vec<AccountModel>,
+}
+
 impl Store {
-    pub fn record_generation(&self, project: &str, mut sample: ModelUsage) -> Result<()> {
+    pub fn account_usage(&self, account: &str) -> Result<AccountUsage> {
+        ensure!(valid_name(account), "invalid account alias");
+        let db = self.db()?;
+        let mut query = db.prepare("SELECT data FROM local WHERE id GLOB ?1")?;
+        let mut rows = query.query([format!("account-usage/{account}/*")])?;
+        let mut result = AccountUsage::default();
+        while let Some(row) = rows.next()? {
+            let model: AccountModel = load(row.get(0)?)?;
+            result.tokens.add(&model.tokens);
+            result.models.push(model);
+        }
+        result
+            .models
+            .sort_by(|a, b| (&a.provider, &a.model).cmp(&(&b.provider, &b.model)));
+        Ok(result)
+    }
+
+    pub fn record_generation(&self, project: &str, sample: ModelUsage) -> Result<()> {
+        self.record_dispatch(project, sample, None)
+    }
+
+    /// Capture the billing alias at dispatch. Project history cannot identify
+    /// which account paid for a model after credentials or grants change.
+    pub fn record_dispatch(
+        &self,
+        project: &str,
+        mut sample: ModelUsage,
+        account: Option<&str>,
+    ) -> Result<()> {
         ensure!(
             valid_name(project)
                 && valid_name(&sample.agent)
@@ -34,6 +99,39 @@ impl Store {
         );
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        if let Some(account) = account {
+            ensure!(
+                valid_name(account) && sample.provider != "local",
+                "invalid account measurement"
+            );
+            let key = format!(
+                "account-usage/{account}/{}",
+                digest(&(&sample.provider, &sample.model))
+            );
+            let mut record: AccountModel = tx
+                .query_row("SELECT data FROM local WHERE id=?1", [&key], |r| r.get(0))
+                .optional()?
+                .map(load)
+                .transpose()?
+                .unwrap_or_else(|| AccountModel {
+                    provider: sample.provider.clone(),
+                    model: sample.model.clone(),
+                    tokens: TokenTotals::default(),
+                });
+            let at = now();
+            record.tokens.add(&TokenTotals {
+                calls: 1,
+                unreported: sample.unreported,
+                input: sample.input,
+                output: sample.output,
+                since: at,
+                updated: at,
+            });
+            tx.execute(
+                "INSERT OR REPLACE INTO local(id,data) VALUES(?1,?2)",
+                params![key, bytes(&record)?],
+            )?;
+        }
         let row = tx
             .query_row(
                 "SELECT data FROM model_usage WHERE project=?1 AND agent=?2 AND activity=?3",

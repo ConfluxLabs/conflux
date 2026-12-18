@@ -718,7 +718,10 @@ impl Agent {
             && self.capabilities.contains("visual")
     }
     pub fn id(&self) -> Id {
-        digest(&("agent/v1", &self.node, &self.provider, &self.model))
+        Self::identity(&self.node, &self.provider, &self.model)
+    }
+    pub fn identity(node: &str, provider: &str, model: &str) -> Id {
+        digest(&("agent/v1", node, provider, model))
     }
     pub fn check(&self) -> Result<()> {
         ensure!(

@@ -274,6 +274,10 @@ impl Store {
             "DELETE FROM local WHERE id=?1",
             [format!("account-authorization/{account}")],
         )?;
+        tx.execute(
+            "DELETE FROM local WHERE id=?1",
+            [format!("limits/account/{account}")],
+        )?;
         receipt(&tx, account, "withdraw", &())?;
         tx.execute(
             "INSERT OR REPLACE INTO local(id,data) VALUES('settings',?1)",

@@ -189,9 +189,12 @@ impl ReviewContext<'_> {
             || self
                 .jobs
                 .values()
-                .any(|j| j.binding_id() == Some(b.id.as_str()) || (j.local() && is_local))
+                .any(|j| j.binding_id() == Some(b.id.as_str()))
         {
             "Worker busy"
+        } else if workflow::provider_full(self.jobs, &self.settings.contribution, b.endpoint.kind())
+        {
+            "Provider at its agent limit"
         } else {
             "Queued for review"
         };

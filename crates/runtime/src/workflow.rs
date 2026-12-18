@@ -45,7 +45,27 @@ pub(crate) struct Job {
     pub token: CancellationToken,
     pub provider: Option<Arc<dyn Provider>>,
 }
+/// Count the provider across the whole node, including jobs still shutting
+/// down. A non-agent validation, baseline or publication has no provider.
+pub(crate) fn provider_full(
+    running: &Map<Job>,
+    rules: &conflux_inference::Contribution,
+    provider: &str,
+) -> bool {
+    let limit = usize::from(rules.provider_slots.limit(provider));
+    running
+        .values()
+        .filter(|job| job.provider_kind() == Some(provider))
+        .take(limit)
+        .count()
+        >= limit
+}
+
 impl Job {
+    pub(crate) fn provider_kind(&self) -> Option<&'static str> {
+        self.provider.as_ref().map(|p| p.binding().endpoint.kind())
+    }
+
     pub(crate) fn blocked(
         &self,
         rules: &conflux_inference::Contribution,
@@ -66,10 +86,15 @@ impl Job {
     pub(crate) fn binding_id(&self) -> Option<&str> {
         self.provider.as_ref().map(|p| p.binding().id.as_str())
     }
-    fn conflicts(&self, running: &Map<Job>) -> bool {
+    fn conflicts(&self, running: &Map<Job>, rules: &conflux_inference::Contribution) -> bool {
+        if self
+            .provider_kind()
+            .is_some_and(|kind| provider_full(running, rules, kind))
+        {
+            return true;
+        }
         if running.contains_key(&self.key) || running.values().any(|job| {
-            (self.local() && job.local())
-            || self.binding_id().is_some_and(|id| job.binding_id() == Some(id))
+            self.binding_id().is_some_and(|id| job.binding_id() == Some(id))
             // One candidate at a time may move a project's repository bases.
             || (self.project == job.project && matches!(self.op, Operation::Publish{..}) && matches!(job.op, Operation::Publish{..}))
         }) {
@@ -120,7 +145,7 @@ impl Job {
     }
 }
 pub(crate) fn identity(node: &str, b: &Binding) -> Id {
-    digest(&("agent/v1", node, b.endpoint.kind(), &b.model))
+    Agent::identity(node, b.endpoint.kind(), &b.model)
 }
 /// The dashboard uses the same admission and registration tests as dispatch.
 /// Only the dispatcher may connect a pending worker or reserve an allowance.
@@ -691,7 +716,8 @@ impl Runtime {
                 disk_mib: disk,
             };
             choices.retain(|(_, j)| {
-                !j.conflicts(&active) && reservations.fits(&j.key, available, j.load(vm_limit))
+                !j.conflicts(&active, &settings.contribution)
+                    && reservations.fits(&j.key, available, j.load(vm_limit))
             });
             let Some(pick) = focus.select(&node, ranked_at, &coverage, &choices) else {
                 break;
@@ -721,7 +747,7 @@ impl Runtime {
                 .installation
                 .as_ref()
                 .is_some_and(|i| i.kind == "cargo" && i.project == job.project)
-                || job.conflicts(&inner.jobs)
+                || job.conflicts(&inner.jobs, &inner.settings.contribution)
                 || job
                     .blocked(&inner.settings.contribution, &inner.health, now())
                     .is_some()

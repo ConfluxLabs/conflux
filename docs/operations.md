@@ -46,7 +46,7 @@ For a desktop omit `--headless`. For an NVIDIA worker add `--backend cuda`. CPU 
 
 ### Upgrade an existing node
 
-Versions 0.1.1 through 0.1.8 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
+Versions 0.1.1 through 0.1.9 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
 
 On the first open of an older database the daemon creates a private encrypted file named `before-v4-<id>.conflux-db` next to the database. It uses the device’s existing recovery key. The daemon checks the file and saves it before changing the schema. Leave room for one database copy. A failed copy stops migration. **Control center → Backup and recovery** shows the filename, size and date while the file remains in place. New installations and recovery checks do not create this copy. An on-device copy cannot protect against losing the device. Keep the verified off-device backup and the separate key.
 
@@ -204,6 +204,26 @@ By default, local inference and automatically scheduled guest work on an interac
 **Resources → Local activity** shows the remaining wait. An unavailable idle reading keeps the gate closed. In **Control center → Edit limits**, use **Idle threshold** to set seconds without input. Zero permits automatic work during use. On a dedicated Linux machine the **Headless server** override disables the idle check entirely. The remaining power, thermal, memory, CPU and storage rules still apply. The CLI’s `scope` response includes `idle_seconds`, `headless`, `automatic_guest_blocked` and `local_inference_blocked`.
 
 Baseline checks and installation diagnostics are explicit requests and can start immediately. Large builds and VM checks may affect games and calls. Wait for a quiet time to start them. Synchronization and authorized Git publication can continue independently of the idle timer. For an immediate local halt, choose **Stop local**. This leaves synchronization available.
+
+### Active agents per provider
+
+Choose **Workforce → Agent limits** or **Control center → Edit limits**. Set **Concurrent jobs** for this computer, then set a maximum for Codex, Claude, Cursor and local models. Each value accepts 1 through 16. A new device starts at one job and one active agent per provider. An upgrade preserves the existing device total and starts each provider at one.
+
+For example, set the total to three, Codex to two and Claude to one. Ten connected Codex models can take turns in those two slots while a Claude agent uses the third. If a validator occupies a slot, only two agent jobs can run until it finishes. These are ceilings. Idle slots remain available to eligible work from other providers, subject to their own ceilings.
+
+- All projects and accounts using a provider on this computer share its limit. Other computers have their own settings. Introductions, planning, implementation, assistance and independent reviews each occupy a slot for the duration of the job. A model handles one job at a time.
+- Waiting models keep their identities, roles and account grants. An idle agent, a status check or a provider-free validator consumes no provider slot. Account holds, review independence, memory, power and project rules still apply. Metered requests may need to wait for an earlier charge to settle.
+- Changing only these limits lets running jobs finish. Lowering a limit stops new starts until the number of active jobs falls below the new maximum. Choose **Stop local work** for immediate interruption.
+- Using several local models can require significantly more memory. Raise the local limit only if the machine can accommodate them.
+
+For a headless node, read the current settings or change just the limits you name.
+
+```sh
+confluxd concurrency
+confluxd concurrency --total 3 --codex 2 --claude 1 --cursor 1 --local 1
+```
+
+These commands leave contribution permissions, account budgets and local grants unchanged. In the settings file, the device total is `contribution.slots` and provider limits are in `contribution.provider_slots`.
 
 ## Run a project
 
@@ -429,17 +449,26 @@ The full workspace depends on platform libraries, guest images, desktop tooling 
 
 Set **Provider permissions** during setup or open **Projects → Environment → Project providers** later. Choices are independent for each project. A later change creates a new specification revision, invalidates earlier evidence and requires a fresh local review. For a mixed team, enable only the services that may receive the selected code and evidence. Then assign models separately on each participating device.
 
-Local models are the only default provider. First inspect the project's allowed providers and the exact data the provider may receive. A project change must be approved locally again when its scope changes. Use **Projects → Connect provider** to list live models and assign roles. Model discovery sends account requests. The first authorized connection asks the model to choose its own name, presentation and portrait. The naming prompt includes the provider, model, operating system, processor architecture and a short device hint specific to that provider and model. It omits your hostname, account details, device key and project content.
+Projects start with local models only. To add an authorized service, open **Workforce → Connect provider** on the contributing computer.
 
-Names are free text. Portraits use the shared catalog. Conflux remembers the choice for that device, provider and model across restarts and authorized projects. Changing any one of the three creates a separate identity. Two agents can choose the same name. Permissions and reviews use their separate agent IDs.
+1. Choose the service and check its connection. Listing models queries the account without sending project files or requesting a generation.
+2. Leave **All compatible models** selected to create a team, or pick a single model. Expand the list to check the models, which ones need introductions and which already have profiles. Disabled models and models using another account stay out. The device has room for 128 model assignments across providers. An oversized batch cannot partially enroll.
+3. Choose project roles. These replace the selected models’ roles on this project. Screenshot access applies only to supported image reviewers on trusted nodes. Review which project data the service can receive and confirm the assignment. If the catalog changes, refresh the list before confirming. Future additions need a new selection.
+4. Set [active agent limits](#active-agents-per-provider) and enable contributions when ready. New agents introduce themselves as capacity allows. The initial calls share the account budget with project work. An agent waiting for an allowance can finish connecting after capacity becomes available.
 
-- **Codex** uses the installed Codex App Server in a separate Conflux login. Sign in through the dashboard, verify included usage and confirm that additional purchases and overages are disabled. The initial grant is limited to a day and an explicit number of calls. The local account alias is `codex-included`. If included usage cannot be verified, use a local worker. Detach every Codex binding before switching accounts.
+The first authorized connection asks each model to choose its own name, presentation and portrait. The naming prompt includes the provider, model, operating system, processor architecture and a short device hint specific to that provider and model. It omits your hostname, account details, device key and project content.
+
+Names are free text. A letter derived from the connection gives each model a starting point. The model chooses a name and selects named parts from the shared catalog, shown in a different order for each connection. Conflux saves the stable part numbers so the same portrait renders on every peer. Conflux remembers the choice for that device, provider and model across restarts and authorized projects. Changing any one of the three creates a separate identity. Two agents can choose the same name. Permissions and reviews use their separate agent IDs.
+
+- **Codex** uses the installed Codex App Server in a separate Conflux login. Sign in through the dashboard, verify included usage and confirm that additional purchases and overages are disabled. The initial grant is limited to a day and an explicit number of calls. The local account alias `codex-included` is reserved for Codex. If included usage cannot be verified, use a local worker. Detach every Codex binding before switching accounts.
 - **Claude** uses the Messages API with the account owner's API key. A consumer login or a Claude Code session token is unsupported.
 - **Cursor** uses the versioned adapter. From the source or packaged resource directory, run `python3 -B scripts/install_cursor.py` as the node user. This installs and tests the locked SDK locally after fetching dependencies from npm. Use an authorized API key. Confirm the selected account, model and SDK operation are covered by the account terms. Subscription access to an editor alone is insufficient.
 
 For an API credential, pipe the secret directly from a trusted source into `confluxd credential provider/claude/ACCOUNT` or `confluxd credential provider/cursor/ACCOUNT`. Use an account alias with no secret in it. Avoid placing a key in arguments, command history or project files. One billable account needs one shared allowance on one node. Alias names in the OS store are shared across local profiles. Do not duplicate the same allowance under multiple profiles or devices.
 
 ```sh
+confluxd account models PROVIDER ACCOUNT
+confluxd account assign PROVIDER ACCOUNT PROJECT --spec SPEC_HASH --catalog FINGERPRINT --role plan,assist
 confluxd account show ACCOUNT
 confluxd account history ACCOUNT
 confluxd account included --help
@@ -447,6 +476,16 @@ confluxd account metered --help
 confluxd account settle --help
 confluxd account withdraw ACCOUNT
 ```
+
+For a headless node, authorize the account first. Use the project's current `spec_hash` and the `offer.fingerprint` returned by `account models` after reviewing the eligible list. Substitute `--model MODEL_ID` for `--catalog FINGERPRINT` to grant one model. Assigning models does not increase or renew an allowance.
+
+### Shared account usage
+
+Open **Resources → Account allowances**. One allowance covers all the models and projects using that account alias on this device. For example, three first-time introductions use three calls from the same budget. Reusing those profiles on a second project costs no extra introductions. **Account history → Tokens by model** shows each model’s contribution to the reported input and output totals. These local counters start with 0.1.9. They persist across restarts and local allowance windows. Historical records did not identify the paying account, so earlier calls cannot be attributed reliably. A missing token report is counted separately.
+
+The Codex adapter reads [App Server account limits](https://learn.chatgpt.com/docs/app-server) before dispatch. It uses the account’s reported primary and secondary percentages separately. If either window reaches its reserve, routine calls wait across every model on the account. More constrained accounts also receive a scheduling penalty. While an authorized project and contributions are active, Conflux checks for updated readings after use and when the previous reading becomes stale. Readings age out after five minutes or at a reported reset. Conflux needs a new provider confirmation of included access before a turn. It never consumes earned reset credits, buys credits or renews your local authorization. A scheduled reset does not refund local calls or clear pending charges.
+
+If an adapter supplies no subscription percentages, use the reported tokens, local call limit and provider account statement. Conflux does not estimate a subscription percentage from tokens or use tokens to release a hold. Usage on a different computer cannot be counted against a local ledger automatically.
 
 Review guests exit after their checks complete. If a local interruption occurs during inference, a reviewer may resume their own complete passing reruns for 30 minutes. The private checkpoint contains encrypted evidence references. A changed candidate, project policy, local grant, VM image, tool cache or reviewer forces fresh checks. Missing or failed evidence cannot be reused. The reviewer still has to evaluate the change. Backup recovery clears these checkpoints.
 

@@ -3,7 +3,7 @@
   import HostLimits from './HostLimits.svelte';
   import { onMount, untrack } from 'svelte';
   import { Copy, ShieldCheck, Pause, Play, KeyRound, Cpu, AlertTriangle } from '@lucide/svelte';
-  import { chooseRepository, clone, idleDuration, short, size, request, type Device, type GuestLimits } from './client';
+  import { agentProviders, chooseRepository, clone, idleDuration, label, short, size, request, type Device, type GuestLimits } from './client';
   import Installation from './Installation.svelte';
   import Ollama from './Ollama.svelte';
   import {licenseProblem, type LocalModel} from './client';
@@ -15,6 +15,7 @@
   const view=d.view;
   const project=view?.project;
   const limits=$state(clone(d.contribution));
+  const providerSlots=limits.provider_slots;
   const resources=$state(clone(d.resource_limits));
   const minimums:Partial<GuestLimits>={...view?.spec.guest_requirements,disk_mib:view?.spec.min_disk_mib??0};
   const fields:[keyof GuestLimits,string,string][]=[
@@ -144,7 +145,7 @@
         const options={model,skills,gpu,quota_mib:download?Math.ceil(selected.bytes/1048576):0};
         await ws.act('setup_local',{...scope,options},'Local model enabled');
       }else if(kind==='settings'){
-        await ws.act('contribute',{settings:limits,limits:resources,expected:d.limits_hash},'Contribution limits saved');
+        await ws.act('contribute',{settings:limits,limits:id==='agents'?null:resources,expected:d.limits_hash},'Contribution limits saved');
       }else if(kind==='pair'){
         await ws.act('pair',{ticket:raw.trim()},'Peer synchronized');
       }else if(kind==='detach'){
@@ -313,15 +314,35 @@
         {/if}
       {/if}
     {:else if kind==='settings'}
-      <label class="check"><input type="checkbox" bind:checked={limits.enabled}/>Enable background contributions</label>
-      <div class="form-grid">
-        <label>Idle threshold · seconds<input type="number" required min="0" max="86400" bind:value={limits.idle_seconds}/></label>
+      {#if id!=='agents'}
+        <label class="check"><input type="checkbox" bind:checked={limits.enabled}/>Enable background contributions</label>
+      {/if}
+      <fieldset>
+        <strong>Concurrency on this computer</strong>
         <label>Concurrent jobs<input type="number" required min="1" max="16" bind:value={limits.slots}/></label>
+        <small>This total covers every provider and project, including validation jobs.</small>
+        {#if providerSlots}
+          <strong>Active agents per provider</strong>
+          <div class="form-grid">
+            {#each agentProviders as provider}
+              <label>{label(provider)} agents<input type="number" required min="1" max="16" step="1" bind:value={providerSlots[provider]}/></label>
+            {/each}
+          </div>
+          {#if Number.isInteger(limits.slots)&&limits.slots>=1&&limits.slots<=16&&Object.values(providerSlots).some(n=>n>limits.slots)}
+            <small class="amber">Raise Concurrent jobs to use a higher provider limit. The device currently allows {limits.slots} {limits.slots===1?'job':'jobs'} at once.</small>
+          {/if}
+          <small>All models stay enrolled. Each limit covers introductions and work across all accounts on this computer.</small>
+        {/if}
+        <small>Changing only concurrency lets active jobs finish. A lower limit holds back new starts.</small>
+      </fieldset>
+      {#if id!=='agents'}
+      <div class="form-grid">
         <label>CPU threshold · %<input type="number" required min="0" max="100" bind:value={limits.max_cpu_percent}/></label>
         <label>GPU threshold · %<input type="number" required min="0" max="100" bind:value={limits.max_gpu_percent}/></label>
         <label>Free memory · MiB<input type="number" required min="0" bind:value={limits.min_free_mib}/></label>
         <label>Temperature · °C<input type="number" required min="1" max="100" bind:value={limits.max_celsius}/></label>
       </div>
+      <label>Idle threshold · seconds<input type="number" required min="0" max="86400" bind:value={limits.idle_seconds}/></label>
       <label class="check"><input type="checkbox" bind:checked={limits.allow_battery}/>Allow work on battery or unknown power</label>
       {#if d.health.os==='linux'}<label class="check"><input type="checkbox" bind:checked={limits.headless}/>Headless server · ignore user inactivity</label>{/if}
       <div class="line"><strong>Available hours · UTC</strong><button type="button" class="text-btn" onclick={()=>limits.utc_hours=limits.utc_hours.length===24?[]:Array.from({length:24},(_,i)=>i)}>{limits.utc_hours.length===24?'Clear':'Select all'}</button></div>
@@ -373,7 +394,8 @@
           <p class="warning">There is no space left to store new drafts or verification evidence at this limit.</p>
         {/if}
       </details>
-      <p>The idle threshold applies to local generation and automatic VM work across projects. Zero allows both during use. Saving limits interrupts active work on this computer.</p>
+      <p>The idle threshold applies to local generation and automatic VM work across projects. Zero allows both during use. Changes outside the concurrency section interrupt active work on this computer.</p>
+      {/if}
     {:else if kind==='detach'}
       {#if id}
         <p>Stop <strong>{d.bindings.find(b=>b.id===id)?.model}</strong> on {view?.spec.name}. Its identity and earlier work stay in project history. Other agents and project checks can continue.</p>

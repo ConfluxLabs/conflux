@@ -71,10 +71,14 @@ impl Runtime {
                 .is_some_and(|id| self.state.lock().workers.contains_key(id))
             && self.may_keep(job)
         {
-            *cache = Some(Warm {
+            // Concurrent local workers can finish in either order. Only one
+            // idle model may stay resident, even with several active slots.
+            if let Some(previous) = cache.replace(Warm {
                 job: job.clone(),
                 since: Instant::now(),
-            });
+            }) {
+                previous.release().await;
+            }
         } else if let Some(worker) = job.provider.as_ref() {
             worker.unload().await;
         }

@@ -443,8 +443,8 @@ impl Runtime {
             profile
         } else {
             let reply = self.generate(job, &onboard(b, &node), false).await?;
-            let mut profile: Profile = serde_json::from_str(&reply.text)
-                .context("invalid profile from connection test")?;
+            let mut profile =
+                connection_profile(&reply.text).context("invalid profile from connection test")?;
             ensure!(
                 !profile.name.chars().any(|c| c.is_control()
                     || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),

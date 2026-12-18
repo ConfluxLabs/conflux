@@ -1,6 +1,7 @@
 //! Local node service and administrative client. Private keys never pass
 //! through the dashboard or the replicated event protocol.
 mod accounts;
+mod concurrency;
 mod connect;
 mod enrollment;
 mod focus;
@@ -334,6 +335,8 @@ enum Commands {
         binding: Option<String>,
     },
     Settings,
+    /// Show or set the device job limit and per-provider agent limits (1–16).
+    Concurrency(concurrency::Concurrency),
     /// Manage signed publication policy and local, expiring GitHub App authority.
     Publisher {
         #[command(subcommand)]
@@ -673,6 +676,7 @@ async fn main() -> Result<()> {
             json!({"op":"revoke","project":project,"device":device})
         }
         Commands::Settings => json!({"op":"settings"}),
+        Commands::Concurrency(options) => return print_json(&options.run(&dir)?),
         Commands::Publisher { action } => match action {
             PublisherAction::Show { project } => json!({"op":"publisher","project":project}),
             PublisherAction::Designate {

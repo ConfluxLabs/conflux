@@ -1322,3 +1322,72 @@ fn late_claims_and_submissions_keep_the_original_git_basis() -> Result<()> {
     assert_eq!(new.gate(view.epoch, &view.spec), Gate::Tests);
     Ok(())
 }
+
+#[test]
+fn account_tokens_follow_dispatch_across_projects_and_do_not_reassign_old_work() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("db");
+    let identity = Identity::generate();
+    let db = Store::open(&path, identity.clone())?;
+    let p = db.create(ProjectSpec::observe("First", "Work"))?;
+    let q = db.create(ProjectSpec::observe("Second", "Work"))?;
+    let before = db.record_ids(&p)?;
+    let sample = ModelUsage {
+        agent: id(),
+        model: "test-small".into(),
+        provider: "cursor".into(),
+        activity: "Planning".into(),
+        input: 60,
+        output: 15,
+        ..Default::default()
+    };
+    db.record_generation(&p, sample.clone())?;
+    db.record_dispatch(&p, sample.clone(), Some("one"))?;
+    db.record_dispatch(&q, sample.clone(), Some("one"))?;
+    db.record_dispatch(
+        &q,
+        ModelUsage {
+            agent: id(),
+            model: "test-large".into(),
+            activity: "Reviewing".into(),
+            unreported: 1,
+            input: 0,
+            output: 0,
+            interruptions: 1,
+            ..sample.clone()
+        },
+        Some("one"),
+    )?;
+    db.record_dispatch(&p, sample.clone(), Some("one.more"))?;
+    assert!(db.record_dispatch(&p, sample.clone(), Some("*")).is_err());
+    assert!(db.account_usage("one*").is_err());
+    assert!(
+        db.record_dispatch(
+            &p,
+            ModelUsage {
+                provider: "local".into(),
+                ..sample
+            },
+            Some("one")
+        )
+        .is_err()
+    );
+    assert_eq!(db.generation_stats(&p)?[0].calls, 3);
+    assert_eq!(db.record_ids(&p)?, before);
+    drop(db);
+    let db = Store::open(&path, identity)?;
+    let one = db.account_usage("one")?;
+    assert_eq!(one.models.len(), 2);
+    assert_eq!(one.tokens.calls, 3);
+    assert_eq!(one.tokens.unreported, 1);
+    assert_eq!((one.tokens.input, one.tokens.output), (120, 30));
+    assert!(one.tokens.since > 0 && one.tokens.since <= one.tokens.updated);
+    let other = db.account_usage("one.more")?;
+    assert_eq!(
+        (other.tokens.calls, other.tokens.input, other.tokens.output),
+        (1, 60, 15)
+    );
+    assert_eq!(db.account_usage("other")?.tokens, TokenTotals::default());
+    assert_eq!(db.allowance("one")?, Allowance::default());
+    Ok(())
+}

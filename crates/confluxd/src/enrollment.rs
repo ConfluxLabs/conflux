@@ -106,6 +106,7 @@ pub fn scope(dir: &Path, project: &str) -> Result<Value> {
         "snapshot":d["view"]["snapshot"],"paused":d["view"]["paused"],"local_work_enabled":d["contribution"]["enabled"],
         "local_inference_blocked":d["blocked"],"enrolled":d["enrolled"],"validation":d["validation"],
         "idle_seconds":d["contribution"]["idle_seconds"],"headless":d["contribution"]["headless"],
+        "slots":d["contribution"]["slots"],"provider_slots":d["contribution"]["provider_slots"],
         "automatic_guest_blocked":d["automatic_guest_blocked"],
         "architecture":d["health"]["arch"],"guest":d["resource_limits"]["guest"],"guest_tools":d["guest_tools"],
         "baseline_passed":d["baseline"]["passed"],"installed_models":d["installed"],"workers":bindings}),

@@ -1,5 +1,5 @@
 // Integration harness. The webview boundary is emulated in this test only.
-// An actual confluxd handles every command against a new encrypted profile.
+// A real confluxd uses a new encrypted profile. External services use offline fixtures.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn, execFileSync } from 'node:child_process';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { providerFixture } from './providers.mjs';
 
 const binary=process.env.CONFLUXD;
 const live=process.env.CONFLUX_TEST_LOCAL_TEAM==='1';
@@ -118,15 +119,17 @@ try{
   let needsMove=moveProbe, transferProbe=null, partialProbe=null, failedProbe=null;
   let validationProbe=null, idleProbe;
   const movement={id:'pinned-move',from:'/offline/Conflux.app',to:'/offline/Current/Conflux.app',models:['qwen3-0.6b-q8']};
+  const providers=process.env.CONFLUX_TEST_PROVIDERS==='1'?providerFixture(rpc):null;
   let releaseChecks=0;
   await page.exposeFunction('bridge',async request=>{
+    if(providers)return providers.respond(request);
     // Simulate GitHub for this offline UI test. Never forward a network request.
     if(request.op==='check_release'){
       assert.deepEqual(request,{op:'check_release'});
       releaseChecks++;
       if(releaseChecks===2)throw Error('Temporary release check failure');
       const available=releaseChecks>2;
-      return {state:available?'available':'unpublished',installed:'0.1.8',latest:available?'0.1.10':null,
+      return {state:available?'available':'unpublished',installed:'0.1.9',latest:available?'0.1.10':null,
         page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.10':'')};
     }
     if(request.op==='relocate' && moveProbe){
@@ -216,7 +219,7 @@ try{
       }
     }
     if(needsUpdate&&request.op==='status'){
-      reply.upgrade={installed:'0.1.8',running:'0.1.0',older:true};
+      reply.upgrade={installed:'0.1.9',running:'0.1.0',older:true};
       reply.contribution.enabled=canDispatch;
     }
     if(request.op==='stop_local')canDispatch=false;
@@ -308,7 +311,8 @@ try{
     assert(!needsMove);
   }
   await page.waitForFunction(()=>document.querySelectorAll('canvas').length===3&&[...document.querySelectorAll('canvas')].every(c=>c.getContext('2d').getImageData(12,12,1,1).data[3]===255));
-  if(process.env.CONFLUX_TEST_CONNECT==='1')await connectProjects();
+  if(providers)await providers.check({page,dialog,button,click,save,heading,navigate,capture,fit});
+  else if(process.env.CONFLUX_TEST_CONNECT==='1')await connectProjects();
   else if(process.env.CONFLUX_TEST_FOCUS==='1')await projectFocus();
   else if(ollama)await ollamaImport();
   else if(process.env.CONFLUX_TEST_SCHEDULER_SOURCE)await schedulerProject(process.env.CONFLUX_TEST_SCHEDULER_SOURCE);
@@ -930,6 +934,16 @@ try{
   await click('Resume project');
   await click('Edit limits');
   await dialog().getByLabel('Concurrent jobs').fill('2');
+  for (const provider of ['Codex','Claude','Cursor','Local']) {
+    const input=dialog().getByLabel(provider+' agents',{exact:true});
+    assert.equal(await input.inputValue(),'1');
+    await input.fill('0');
+    assert.equal(await input.evaluate(el=>el.validity.rangeUnderflow),true);
+    await input.fill('17');
+    assert.equal(await input.evaluate(el=>el.validity.rangeOverflow),true);
+    await input.fill(provider==='Codex'?'2':provider==='Claude'?'3':'1');
+  }
+  await dialog().getByText(/Raise Concurrent jobs/).waitFor();
   await dialog().getByText('Guest and model limits').click();
   if(hostProbe){
     await dialog().getByRole('group',{name:'Linux host limits'}).getByText('128 exceeds 100').waitFor();
@@ -944,7 +958,11 @@ try{
   await dialog().getByText('Storage and peer transfers').click();
   await dialog().getByLabel('Artifacts per peer sync').fill('160');
   await save('Save limits');
+  const saved=await rpc({op:'status'});
+  assert.deepEqual(saved.contribution.provider_slots,{codex:2,claude:3,cursor:1,local:1});
+  assert.equal(saved.contribution.slots,2);
   await click('Edit limits');
+  assert.equal(await dialog().getByLabel('Codex agents',{exact:true}).inputValue(),'2');
   await dialog().getByText('Guest and model limits').click();
   assert.equal(await dialog().getByLabel('Guest processes').inputValue(),'96');
   assert.equal(await dialog().getByLabel('Turns per attempt or review').inputValue(),'11');

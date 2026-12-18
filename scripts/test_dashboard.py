@@ -32,9 +32,15 @@ class DashboardScope(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.setup_env("--scenario", "safeguards", grant)
 
-    def test_focus_uses_only_an_offline_daemon_and_disposable_projects(self):
-        for action in ("focus", "connect"):
-            env = self.setup_env("--scenario", action)
+    def test_setup_uses_only_an_offline_daemon_and_disposable_projects(self):
+        for action in ("focus", "connect", "providers"):
+            with patch.dict(os.environ, {"CODEX_HOME":"/private", "CONFLUX_TEST_LOCAL_TEAM":"1",
+                                         "CONFLUX_HOME":"/private", "SSH_AUTH_SOCK":"private"}):
+                env = self.setup_env("--scenario", action)
+            self.assertFalse(set(env) & {"CODEX_HOME", "CONFLUX_HOME", "SSH_AUTH_SOCK"})
+            for grant in ("--while-active", "--prepare-registry"):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.setup_env("--scenario", action, grant)
             self.assertEqual({k for k in env if k.startswith("CONFLUX_TEST_")},
                              {"CONFLUX_TEST_CPU_BROWSER", "CONFLUX_TEST_" + action.upper()})
 

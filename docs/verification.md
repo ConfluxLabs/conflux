@@ -20,10 +20,13 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 
 ## Exercised paths
 
-In the 0.1.8 preview on Apple Silicon, **245 default Rust tests** passed with **50 opt-in tests** skipped. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Sixty-nine Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
+In the 0.1.9 preview on Apple Silicon, **261 default Rust tests** passed with **50 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Sixty-nine Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
 
 | Workflow | Observed result | Limits of this check |
 | --- | --- | --- |
+| [Agent limits](operations.md#active-agents-per-provider) | Three models on a Linux node with four job slots peaked at two active agents. Both finished after the limit dropped to one. The third started after both finished. All profiles and the new limit persisted across restart. The CLI also rejected out-of-range values and stale settings. | A [networkless Linux test](#shared-account-and-scheduled-reset) used simulated provider calls. No shared credentials or external requests. |
+| [Scheduled reset](#shared-account-and-scheduled-reset) | After a 100% usage report, a second agent waited for included access. With two local calls used, a background read showed 27% usage without a third call. The third required a local cap increase. The three calls reported 78 tokens in total, including repeated progress reports counted only once. | A synthetic subscription, two projects and a restarted daemon. No reset credits consumed. |
+| [Provider setup](operations.md#authorized-providers) | An offline dashboard test assigned three eligible models, skipped a disabled model and checked the individual model option. The same screen enforced a single call limit and separate metered authorization. It showed both reported usage windows and flagged a request with missing token counts. | Simulated Codex, Claude and Cursor accounts. No provider login, credit redemption or payment. |
 | [Local team coverage](getting-started.md) | With two project policies on one machine, the same set of models produced different counts for planning, implementation and independent review. Tests also exercised directed work, license changes, allowance limits and switching focus. | A role count describes eligibility on this machine. Hardware, task requirements, current activity and peer availability can change the result. |
 | [GitHub publication](operations.md#repository-publication) | A local HTTP fixture changed the repository from private to public after the publisher read the tree. The publisher stopped before uploading the first blob. Another visibility change after successful checks prevented a merge. Tests also rejected renamed, disabled, archived and unrecognized destinations. | Simulated GitHub responses. A visibility change can still occur between an inspection and a write. Live publication and the protected-branch trial remain separate sign-off steps. |
 | [Release discovery](operations.md) | The preview queried the public repository without a login or local profile and reported no stable release. Tests rejected a repository identity change, links to unrelated release pages, drafts, prereleases and malformed tags. | This manual check reads metadata only. It cannot download or install an update. |
@@ -63,6 +66,7 @@ In 0.1.6, separate runs passed 17 opt-in runtime tests, 11 guest tests and two C
 | Gossip unavailable in 0.1.2 | On loopback, neither peer joined a gossip topic. A contributor recovered the owner’s new signed decision and encrypted artifact, then learned of its own revocation. A separate test queued 100 updates during one interrupted transfer. The queue returned the new address once, after the other peer. | The test used a 120 ms inventory interval. The production interval is 15 seconds. Membership, transfer limits and content checks still apply. |
 | Concurrent decisions in 0.1.3 | Two writers merged 16 rounds of overlapping decisions. The 129-note result, order, search results and subsequent parent links matched a complete causal replay. A separate three-writer test interrupted a partial history and injected forgery and conflicting signatures. All three devices agreed on the conflict and the accepted history. | Encrypted temporary stores. Unknown dependencies and invalid clocks still go through full replay. |
 | Stalled peer in 0.1.3 | A test endpoint stopped after sending part of an inventory, page, record or notification reply. One fresh connection recovered each case, including a note committed before the reply stalled. The artifact arrived once. Continued progress, denial, revocation, a second stall and interruption of an artifact were tested separately. | Actual loopback QUIC streams. The fixture used a 250 ms inactivity threshold in place of the default five seconds. |
+| [Repeated work](peer-trial.md) in 0.1.6 | In 29 rounds over 7 hours and 16 minutes, three local peers agreed on all 29 accepted objectives and their recorded decisions. The run included 58 reviews and seven daemon restarts per peer. The longest measured restart took 0.22 seconds. | Local models, private guests and loopback traffic on a single Mac. The workers reported 88,860 tokens across the run. Of 141 calls, 21 lacked token counts. |
 | Repeated enrollment | Three local daemons accepted fresh sealed invitations in each of 29 rounds. All three independently confirmed matching history digests and the release of local grants after 87 forced restarts. The longest measured restart was 0.135 seconds. | 139 seconds on one Mac. All projects remained paused. This measures the endurance harness and enrollment only. |
 | Reconnect after disruption | Three daemons exchanged 185 signed notes in 175 seconds, with 16 disruptions including five cold restarts of all three peers. They converged on the same paginated decision history, then restored an encrypted backup. The longest observed recovery was 0.45 seconds. | Loopback transport and temporary profiles. No external peers or providers. |
 | Twenty-hour restart and upgrade test | Three 0.1.0 daemons preserved 2,364 signed decisions through 158 disruptions. The slowest measured catch-up was 1.51 seconds. The final profile sample totaled 36,297,377 bytes. The encrypted restore matched the original projection. | One Mac, 72,000.55 seconds. The service ran with no workers or accounts. Recovery timing starts after the affected processes restart. |
@@ -267,6 +271,7 @@ Use Node 22.13 or later, npm and Python 3.11 or later. Run from a trusted Conflu
 ```sh
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --fetch-tools
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario safeguards
+python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario providers
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario guests
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario scheduler
 ```
@@ -328,6 +333,18 @@ python3 -B scripts/verify_peer_os.py --native "$BIN/confluxd" --linux "$LINUX_BI
 ```
 
 Use `--workflow` with a native daemon from a full offline team package and one or more partition rounds. Only that native node runs local models and private VMs. The Linux contributor must stay unenrolled, recover the patch and all three proof objects after a partition, verify matching decisions with the native node, see the adopted change in source search and lose access through the daemon after revocation. Both nodes need the same build with linked decisions. Set `--deadline` to increase the 1,800-second workflow allowance.
+
+### Shared account and scheduled reset
+
+Use the same compiled bridge, Linux daemon, helper, kernel cache and guest image. The test installs its own App Server fixture in a temporary guest with no network adapter. No host provider, login, keychain or project is used.
+
+```sh
+python3 -B scripts/verify_account_pool.py --linux "$LINUX_BIN/confluxd" \
+  --helper "$LINUX_BIN/conflux-vm" --cache "$GUEST_CACHE" --image "$X86_PILOT_IMAGE" \
+  --bridge "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/examples/peer_bridge"
+```
+
+The fixture reports a paginated catalog and initially grants two calls for three models. It denies normal usage after the first call and advertises an unused reset credit. A scheduled reset should let a second model introduce itself only after the provider reports included access again. The third must wait for a simulated owner to raise the local cap. The test also checks repeated token reports, project-specific roles, restart, withdrawal and rejection of an outdated catalog. It fails on unexpected provider commands. After the two calls, a background status check must detect changed usage without a manual refresh. A second guest runs two of three models together, then reduces the provider limit to one while both calls are open. Both calls must complete before the last model starts. The saved limits and all three profiles must survive a restart.
 
 ### Claude transport
 

@@ -68,6 +68,29 @@ impl Window {
 }
 #[derive(Subcommand)]
 pub enum Account {
+    /// List compatible models, the catalog fingerprint and account limits without generating text.
+    Models {
+        #[arg(value_parser=["codex","claude","cursor"])]
+        provider: String,
+        account: String,
+    },
+    /// Allow these project roles for one model or all models in a reviewed catalog.
+    /// Requires an existing account grant and a project that permits the service.
+    Assign {
+        #[arg(value_parser=["codex","claude","cursor"])]
+        provider: String,
+        account: String,
+        project: String,
+        #[arg(long)]
+        spec: String,
+        /// Exact fingerprint returned by account models.
+        #[arg(long, conflicts_with = "model", required_unless_present = "model")]
+        catalog: Option<String>,
+        #[arg(long, required_unless_present = "catalog")]
+        model: Option<String>,
+        #[arg(long="role", required=true, value_delimiter=',', value_parser=["plan","implement","review","assist","visual"])]
+        roles: Vec<String>,
+    },
     /// Show local grants, remaining capacity, holds and active calls. Never contacts the provider.
     Show { account: String },
     /// Show the most recent 100 grants and charges. Page with the last record ID.
@@ -119,6 +142,30 @@ pub enum Account {
 impl Account {
     pub fn request(self) -> Result<Value> {
         match self {
+            Self::Models { provider, account } => Ok(json!({
+                "op":"provider_models", "source":{"provider":provider, "account":account}
+            })),
+            Self::Assign {
+                provider,
+                account,
+                project,
+                spec,
+                catalog,
+                model,
+                roles,
+            } => {
+                ensure!(
+                    conflux_core::valid_hash(&spec)
+                        && catalog.as_deref().is_none_or(conflux_core::valid_hash),
+                    "use the full project specification and catalog fingerprints"
+                );
+                Ok(json!({
+                    "op":"setup_provider", "project":project,
+                    "options": {"source":{"provider":provider, "account":account},
+                                "model":model.unwrap_or_default(), "approved_catalog":catalog,
+                                "approved_spec":spec, "skills":roles}
+                }))
+            }
             Self::History { account, before } => {
                 Ok(json!({"op":"billing_history","account":account,"before":before}))
             }
@@ -185,5 +232,61 @@ impl Account {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Commands {
+        #[command(subcommand)]
+        account: Account,
+    }
+
+    #[test]
+    fn choose_only_one_of_catalog_or_model_and_keep_spending_separate() -> Result<()> {
+        let project = "a".repeat(64);
+        let spec = "b".repeat(64);
+        let selected = "c".repeat(64);
+        let request = |args: &[&str]| -> Result<Value> {
+            Commands::try_parse_from(
+                [
+                    "test",
+                    "assign",
+                    "cursor",
+                    "personal",
+                    &project,
+                    "--spec",
+                    &spec,
+                    "--role",
+                    "plan,assist",
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )?
+            .account
+            .request()
+        };
+        assert!(request(&[]).is_err());
+        assert!(request(&["--catalog", "all"]).is_err());
+        assert!(request(&["--catalog", &selected, "--model", "test"]).is_err());
+        for (args, single) in [
+            (["--catalog", selected.as_str()], false),
+            (["--model", "test"], true),
+        ] {
+            let body = request(&args)?;
+            assert_eq!(body["op"], "setup_provider");
+            let opts: conflux_runtime::ProviderSetup =
+                serde_json::from_value(body["options"].clone())?;
+            assert_eq!(opts.approved_catalog.is_none(), single);
+            assert_eq!(!opts.model.is_empty(), single);
+            assert_eq!(opts.included_limit, 0);
+            assert!(!opts.overages_disabled);
+            assert_eq!(opts.skills.len(), 2);
+        }
+        Ok(())
     }
 }

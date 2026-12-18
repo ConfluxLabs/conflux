@@ -185,7 +185,7 @@ def apple_bundle(args, bundle, scratch):
     info = {"CFBundleIdentifier":"com.confluxlabs.conflux","CFBundleName":"Conflux",
             "CFBundleDisplayName":"Conflux","CFBundleExecutable":"Conflux","CFBundlePackageType":"APPL",
             "CFBundleInfoDictionaryVersion":"6.0","CFBundleShortVersionString":VERSION,
-            "CFBundleVersion":"9","CFBundleIconFile":"Conflux.icns","LSMinimumSystemVersion":"13.0",
+            "CFBundleVersion":"10","CFBundleIconFile":"Conflux.icns","LSMinimumSystemVersion":"13.0",
             "LSApplicationCategoryType":"public.app-category.developer-tools",
             "NSHighResolutionCapable":True,"NSPrincipalClass":"NSApplication",
             "NSLocalNetworkUsageDescription":"Connect to trusted Conflux peers on your local network."}

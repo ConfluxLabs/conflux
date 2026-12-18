@@ -569,10 +569,16 @@ impl Runtime {
         let mut bindings = vec![];
         for (id, b) in &settings.bindings {
             if let Some(key) = b.payment.account() {
-                accounts.insert(key.into(), self.db.allowance(key)?);
+                accounts.entry(key.into()).or_default();
             }
             let agent = identity(&node, b);
             let budget = allowances[id];
+            let registered = selected_view.as_ref().is_some_and(|v| {
+                settings
+                    .projects
+                    .get(&v.project)
+                    .is_some_and(|a| workflow::registered(v, a, b, &agent).is_some())
+            });
             let local_roles = selected_view
                 .as_ref()
                 .and_then(|v| settings.projects.get(&v.project))
@@ -585,17 +591,22 @@ impl Runtime {
                 .get(id)
                 .and_then(|p| p.retry_threads());
             let retry_at = retry.get(&format!("provider/{id}")).filter(|t| **t > now());
-            bindings.push(json!({"retry_at":retry_at,"retry_threads":retry_threads,"id":id,"agent":agent,"provider":b.endpoint.kind(),"model":b.model,"family":b.family,"context":b.context,
+            bindings.push(json!({"retry_at":retry_at,"retry_threads":retry_threads,"id":id,"agent":agent,"registered":registered,"provider":b.endpoint.kind(),"model":b.model,"family":b.family,"context":b.context,
                 "skills":local_roles,"benchmark":self.measurement(&b.endpoint)?,
                 "review_benchmark":self.review_measurement(&b.endpoint)?,"gpu":matches!(&b.endpoint,Endpoint::Local{worker} if worker.gpu),"disabled":b.disabled,"account":b.payment.account(),"budget":budget.general,"directed_budget":budget.directed,
-                "load_ms":workers.get(id).map(|(_,millis)|*millis),"available":available.get(id),"projects":b.projects,"limits":self.db.local::<Value>(&format!("limits/{id}"))?}));
+                "load_ms":workers.get(id).map(|(_,millis)|*millis),"available":available.get(id),"projects":b.projects}));
+        }
+        let mut account_usage = Map::new();
+        for (key, allowance) in &accounts {
+            let tokens = self.db.account_usage(key)?.tokens;
+            account_usage.insert(key.clone(), self.account_summary(key, allowance, tokens)?);
         }
         let model_usage = selected_view
             .as_ref()
             .map(|v| self.db.generation_stats(&v.project))
             .transpose()?
             .unwrap_or_default();
-        let jobs=jobs.values().filter(|j|projects.iter().any(|p|j.project==p.id)).map(|j|json!({"reserved":reservations.for_job(&j.key),"progress":progress.get(&j.key),"key":j.key,"project":j.project,"task":j.task,"agent":j.agent,"started":j.start,"label":j.label(),"operation":j.op})).collect::<Vec<_>>();
+        let jobs=jobs.values().filter(|j|projects.iter().any(|p|j.project==p.id)).map(|j|json!({"reserved":reservations.for_job(&j.key),"progress":progress.get(&j.key),"key":j.key,"provider":j.provider_kind(),"project":j.project,"task":j.task,"agent":j.agent,"started":j.start,"label":j.label(),"operation":j.op})).collect::<Vec<_>>();
         let missing = ["classify", "plan", "implement", "review", "assist"]
             .into_iter()
             .filter(|k| !capabilities.contains(*k))
@@ -719,7 +730,7 @@ impl Runtime {
         };
         let local = json!({
             "replicated_input":replicated_input,"example":example,"suggested_objective":suggested_objective,"relocation":settings.relocation()?,
-            "installation":installation,"cargo":cargo,"cargo_problem":cargo_problem,"package_bytes":self.db.package_usage()?,"local_backend":self.local_backend(),"catalog":models,"ollama":labels,"model_licenses":licenses,"installed":installed,"upgrade_backup":self.db.upgrade_backup()?,"restored_at":self.db.local::<u64>("restored-at")?,"accounts":accounts,"bindings":bindings,"contribution":limits,"validation":enrolled && selected_view.as_ref().and_then(|v|settings.projects.get(&v.project)).is_some_and(|a|a.validation),"assigned":selected_view.as_ref().is_some_and(|v|settings.projects.contains_key(&v.project)),"enrolled":enrolled,"shared_sources":shared_sources,"vm":vm,"disk_bytes":storage,"artifact_bytes":self.db.cache_usage()?,"cache_disk_allowance":self.db.cache_disk_allowance()?,"cache_mib":settings.max_cache_mib,"sync_mib":settings.max_sync_mib,
+            "installation":installation,"cargo":cargo,"cargo_problem":cargo_problem,"package_bytes":self.db.package_usage()?,"local_backend":self.local_backend(),"catalog":models,"ollama":labels,"model_licenses":licenses,"installed":installed,"upgrade_backup":self.db.upgrade_backup()?,"restored_at":self.db.local::<u64>("restored-at")?,"accounts":accounts,"account_usage":account_usage,"bindings":bindings,"contribution":limits,"validation":enrolled && selected_view.as_ref().and_then(|v|settings.projects.get(&v.project)).is_some_and(|a|a.validation),"assigned":selected_view.as_ref().is_some_and(|v|settings.projects.contains_key(&v.project)),"enrolled":enrolled,"shared_sources":shared_sources,"vm":vm,"disk_bytes":storage,"artifact_bytes":self.db.cache_usage()?,"cache_disk_allowance":self.db.cache_disk_allowance()?,"cache_mib":settings.max_cache_mib,"sync_mib":settings.max_sync_mib,
             "guest_tools":guest_tools,"guest_gaps":guest_gaps,"guest_issue":guest_issue,"host_limits":doctor::host_limits().ok().flatten(),"baseline":baseline,"baseline_key":baseline_key,"resource_limits":resource_limits,"limits_hash":settings.limits_hash(),"blocked":limits.blocked(&health,now(),true),
             "automatic_guest_blocked":limits.automatic_guest_blocked(&health,now(),false),"missing":missing,"recommendations":recommendations
         });
@@ -735,14 +746,34 @@ impl Runtime {
         limits: Option<ResourceLimits>,
         expected: Option<Id>,
     ) -> Result<()> {
+        config.check()?;
         let (mut settings, revision) = {
-            let state = self.state.lock();
-            (state.settings.clone(), state.configuration.child_token())
+            let mut state = self.state.lock();
+            ensure!(
+                expected.is_none_or(|hash| hash == state.settings.limits_hash()),
+                "this device’s limits changed. Reopen the form to review current settings"
+            );
+            let mut next = state.settings.clone();
+            next.contribution.slots = config.slots;
+            next.contribution.provider_slots = config.provider_slots;
+            // Changing admission alone must not cancel paid calls, clear
+            // retries or replace adapters. Drain excess jobs naturally.
+            if next.contribution == config
+                && limits
+                    .as_ref()
+                    .is_none_or(|l| digest(l) == digest(&next.limits()))
+            {
+                if next.contribution != state.settings.contribution {
+                    self.db.set_local("settings", &next)?;
+                    state.configuration.cancel();
+                    state.configuration = CancellationToken::new();
+                    state.settings = next;
+                    self.bump("");
+                }
+                return Ok(());
+            }
+            (next, state.configuration.child_token())
         };
-        ensure!(
-            expected.is_none_or(|hash| hash == settings.limits_hash()),
-            "this device’s limits changed. Reopen the form to review current settings"
-        );
         settings.contribution = config;
         if let Some(limits) = limits {
             settings.max_generations = limits.max_generations;

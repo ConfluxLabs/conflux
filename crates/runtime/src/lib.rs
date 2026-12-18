@@ -356,42 +356,51 @@ impl Runtime {
         let started = dispatched.clone();
         let rt = Arc::downgrade(self);
         let key = b.id.clone();
-        let callback = Arc::new(move |event| {
-            if let Some(rt) = rt.upgrade() {
-                match event {
-                    Update::Dispatched => started.store(true, Ordering::Release),
-                    Update::Text { delta } => {
-                        if let Some(progress) = rt.state.lock().progress.get_mut(&key_job) {
-                            let old = progress.response_bytes;
-                            progress.response_bytes = old.saturating_add(delta.len() as u64);
-                            progress.phase = Some("Generating");
-                            if old == 0 || old / 128 != progress.response_bytes / 128 {
+        let account = b.payment.account().map(str::to_owned);
+        let callback =
+            Arc::new(move |event| {
+                if let Some(rt) = rt.upgrade() {
+                    match event {
+                        Update::Dispatched => started.store(true, Ordering::Release),
+                        Update::Text { delta } => {
+                            if let Some(progress) = rt.state.lock().progress.get_mut(&key_job) {
+                                let old = progress.response_bytes;
+                                progress.response_bytes = old.saturating_add(delta.len() as u64);
+                                progress.phase = Some("Generating");
+                                if old == 0 || old / 128 != progress.response_bytes / 128 {
+                                    rt.revision.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
+                        }
+                        Update::Usage { input, output } => *measured.lock() = Some((input, output)),
+                        Update::LocalWorker {
+                            process_id,
+                            load_ms,
+                        } => {
+                            let mut inner = rt.state.lock();
+                            inner.workers.insert(key.clone(), (process_id, load_ms));
+                            if let Some(p) = inner.progress.get_mut(&key_job) {
+                                p.phase = Some("Reading prompt");
                                 rt.revision.fetch_add(1, Ordering::AcqRel);
                             }
                         }
-                    }
-                    Update::Usage { input, output } => *measured.lock() = Some((input, output)),
-                    Update::LocalWorker {
-                        process_id,
-                        load_ms,
-                    } => {
-                        let mut inner = rt.state.lock();
-                        inner.workers.insert(key.clone(), (process_id, load_ms));
-                        if let Some(p) = inner.progress.get_mut(&key_job) {
-                            p.phase = Some("Reading prompt");
-                            rt.revision.fetch_add(1, Ordering::AcqRel);
+                        Update::Available { available } => {
+                            rt.state.lock().available.insert(key.clone(), available);
                         }
+                        Update::Limits { status } => {
+                            if let Some(account) = &account {
+                                let state = rt.state.lock();
+                                if state.settings.bindings.get(&key).is_some_and(|binding| {
+                                    binding.payment.account() == Some(account)
+                                }) {
+                                    let _ = rt.observe_limits(account, &status);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                    Update::Available { available } => {
-                        rt.state.lock().available.insert(key.clone(), available);
-                    }
-                    Update::Limits { status } => {
-                        let _ = rt.db.set_local(&format!("limits/{key}"), &status);
-                    }
-                    _ => {}
                 }
-            }
-        });
+            });
         let started = std::time::Instant::now();
         let answer = provider
             .inspect(prompt, images, &job.token, callback, window)
@@ -445,7 +454,17 @@ impl Runtime {
             unreported: u64::from(input == 0 && output == 0),
             ..Default::default()
         };
-        if self.db.record_generation(&job.project, stats).is_err() {
+        // Include failed or interrupted requests that reached the provider.
+        // Failed preflight checks remain local diagnostics, never token calls.
+        let billed = b
+            .payment
+            .account()
+            .filter(|_| answer.is_ok() || dispatched.load(Ordering::Acquire));
+        if self
+            .db
+            .record_dispatch(&job.project, stats, billed)
+            .is_err()
+        {
             self.activity(&job.project, "Could not record local model usage.", true);
         }
         if let Some(account) = b.payment.account() {
@@ -725,6 +744,7 @@ impl Runtime {
         }
     }
     pub async fn run(self: Arc<Self>) -> Result<()> {
+        let subscriptions = tokio::spawn(self.clone().watch_subscription());
         let monitor = tokio::spawn(self.clone().monitor());
         let network = tokio::spawn(self.clone().synchronize());
         let mut expire = tokio::time::interval(Duration::from_secs(10));
@@ -785,6 +805,7 @@ impl Runtime {
         .await;
         self.trim_idle_worker(true).await;
         monitor.abort();
+        subscriptions.abort();
         network.abort();
         if let Some(peer) = &self.peer {
             peer.close().await?;

@@ -36,7 +36,7 @@ def read_binary(path):
     return raw
 
 
-def launch(args, tmp, host_port, linux_port):
+def launch(args, tmp, host_port, linux_port, *, prepare=None):
     manifest = json.loads((args.image/"image.json").read_text())
     # QEMU microvm expects a bzImage. The appliance also supplies a
     # decompressed kernel for the Firecracker host.
@@ -53,6 +53,8 @@ def launch(args, tmp, host_port, linux_port):
     overlay.write("sbin/peer-bridge", read_binary(args.bridge), mode)
     overlay.write("test-init", Path(__file__).with_name("guest-peer-init.sh").read_bytes(), mode)
     overlay.write(".test-peer", f"{host_port} {linux_port} {int(time.time())+args.skew}".encode())
+    if prepare is not None:
+        prepare(overlay, manifest, initrd)
     (tmp/"boot.gz").write_bytes(initrd+overlay.finish())
     return subprocess.Popen([
         shutil.which("qemu-system-x86_64") or "qemu-system-x86_64", "-machine",
@@ -76,7 +78,10 @@ class Linux:
         self.done = threading.Event()
         self.partitioned = threading.Event()
         self.received = self.sent = self.dropped = 0
-        self.threads = [threading.Thread(target=fn,daemon=True) for fn in (self.read, self.forward)]
+        # With no host socket, only the control console is connected. Any
+        # guest peer traffic is discarded without opening a UDP endpoint.
+        workers = (self.read,) if channel is None else (self.read, self.forward)
+        self.threads = [threading.Thread(target=fn,daemon=True) for fn in workers]
         for th in self.threads:
             th.start()
 
@@ -110,7 +115,7 @@ class Linux:
                 check(len(data)==length, "Incomplete guest response")
                 if data[:1] != b"U":
                     self.frames.put(data)
-                elif self.partitioned.is_set():
+                elif self.channel is None or self.partitioned.is_set():
                     self.dropped += 1
                 else:
                     check(length <= 65508,"Invalid datagram")

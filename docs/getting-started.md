@@ -67,6 +67,8 @@ The headless daemon runs independently of the desktop. It uses native dependenci
 
 To look for a stable release, open **Setup guide → Installation checks → Check for releases**, or run `confluxd check-release`. This makes a one-time request for public [repository](https://github.com/ConfluxLabs/conflux) and [release](https://github.com/ConfluxLabs/conflux/releases) information. GitHub receives normal connection information. Conflux includes no login, provider credentials, device identity, project data or installed version. The comparison runs locally. Source commits alone never trigger an update. A release announcement does not verify an installer. Review the release provenance and [back up the profile](operations.md#upgrade-an-existing-node) before installing an update.
 
+**Using 0.1.8?** Upgrade the dashboard and daemon together. Version 0.1.9 keeps existing account grants and agent profiles. To add all compatible models on a provider, choose **Workforce → Connect provider** and review their roles. [Account usage](operations.md#shared-account-usage) shows the shared allowance, reported tokens and supported subscription windows. Each provider starts with one active agent per computer. Set [Workforce → Agent limits](operations.md#active-agents-per-provider) to change how many can work at once.
+
 **Using 0.1.7?** Upgrade the dashboard and daemon together. Version 0.1.8 keeps your encrypted profile and adds [project focus](focus.md), [local team coverage](operations.md#check-local-team-coverage) and [model license controls](models.md). Check provider permissions and the effective licenses on each computer before enabling more work.
 
 **Using 0.1.6?** Install the 0.1.7 dashboard and daemon together. New agents choose their own names using the device, provider and model as context. Existing agents keep their names and portraits.
@@ -81,7 +83,7 @@ To look for a stable release, open **Setup guide → Installation checks → Che
 
 **Using 0.1.1?** Update the app and guest on each validation node before using the new [scene capture setting](operations.md#capture-a-specific-scene). Version 0.1.2 applies the idle preference to automatic development and test guests even on nodes without a local model. Existing grants stay in place. Check **Control center** before resuming work.
 
-**Upgrading from 0.1.0?** Before you open the new app, use **Control center → Save backup…** in the old app. Store the recovery key separately and verify the pair. When upgrading a 0.1.0 profile, 0.1.8 saves an encrypted copy before updating the database. Leave room for a full copy. Earlier builds cannot open the updated database. See [upgrade and recovery](operations.md#upgrade-an-existing-node).
+**Upgrading from 0.1.0?** Before you open the new app, use **Control center → Save backup…** in the old app. Store the recovery key separately and verify the pair. When upgrading a 0.1.0 profile, 0.1.9 saves an encrypted copy before updating the database. Leave room for a full copy. Earlier builds cannot open the updated database. See [upgrade and recovery](operations.md#upgrade-an-existing-node).
 
 ## Run and maintain
 

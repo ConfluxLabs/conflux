@@ -3,14 +3,17 @@
   import { ShieldCheck, KeyRound, ArrowRight, CheckCircle2, LoaderCircle } from '@lucide/svelte';
   import { request } from './client';
   import type { Desk } from './workspace.svelte';
+  import type { SubscriptionLimits } from './client';
   let {ws}:Desk=$props();
   const d=untrack(()=>ws.data!);
   const view=d.view!;
   type Result={
     authorized:boolean; payment:{kind:string;expires:number;ceiling_micros?:number}|null;
     allowance:{capacity:number;spent:number;outstanding:Record<string,unknown>};
-    catalog:{provider:string;models:{id:string;images:boolean;context:number}[];
-      limits:null|{authenticated:boolean;included:boolean;primary:number|null;secondary:number|null;resets_at:number|null}}
+    routine_calls:number;
+    catalog:{provider:string;models:{id:string;images:boolean;context:number}[];limits:null|SubscriptionLimits};
+    offer:{eligible:string[];blocked:Record<string,string>;fingerprint:string;additions:number;remaining:number};
+    introductions:string[]
   };
   const services=[['codex','Codex'],['claude','Claude'],['cursor','Cursor']];
   let provider=$state(view.spec.allowed_providers.find(p=>p!=='local'&&services.some(s=>s[0]===p))??'codex');
@@ -26,8 +29,18 @@
   let budget=$state(12);
   let signingIn=$state(false);
   let confirmExit=$state(false);
-  let selected=$derived(list?.catalog.models.find(m=>m.id===model));
+  let eligible=$derived(list?.catalog.models.filter(m=>list!.offer.eligible.includes(m.id))??[]);
+  let selection=$derived(model?eligible.filter(m=>m.id===model):eligible);
+  let visual=$derived(provider!=='cursor'&&roles.includes('review')&&selection.some(m=>m.images));
+  let introductions=$derived(selection.filter(m=>list?.introductions.includes(m.id)).length);
+  let full=$derived(!model&&!!list&&list.offer.additions>list.offer.remaining);
+  let count=$derived(selection.length);
+  // Match the initial whole-call floor in Allowance::default. Existing
+  // authorizations use the daemon's calculation including unsettled calls.
+  let reserved=$derived(Math.floor(budget*20/100));
+  let calls=$derived(list?.authorized?list.routine_calls:budget-reserved);
   let limits=$derived(list?.catalog.limits);
+  let ceiling=$derived(d.contribution.provider_slots?.[provider]);
   const options=[['plan','Plan work'],['implement',view.spec.repos.length?'Implement changes':'Draft documents'],['review','Review independently'],['assist','Answer assistance requests']];
   function reset(){
     list=null;
@@ -43,7 +56,7 @@
     reset();
     await ws.act<Result>('provider_models',{source:{provider,account}},'',response=>{
       list=response;
-      model=list.catalog.models[0]?.id??'';
+      model='';
     });
   }
   async function login(){
@@ -55,11 +68,12 @@
   }
   async function assign(e:SubmitEvent){
     e.preventDefault();
-    if(!checked || !list || !selected || !roles.length)return;
-    const skills=roles.filter(r=>r!=='visual'||selected?.images&&roles.includes('review'));
-    const options={source:{provider,account},skills,model,approved_spec:d.spec_hash,
+    if(!checked || !list || !count || full || !roles.length)return;
+    const skills=roles.filter(r=>r!=='visual'||visual);
+    if(!skills.length)return;
+    const options={source:{provider,account},skills,model,approved_catalog:model?null:list.offer.fingerprint,approved_spec:d.spec_hash,
       included_limit:!list.authorized&&provider==='codex'?budget:0,overages_disabled:limited};
-    await ws.act('setup_provider',{project:view.project,options},'Model assigned to '+view.spec.name,
+    await ws.act('setup_provider',{project:view.project,options},count+(count===1?' model':' models')+' assigned to '+view.spec.name,
       ()=>ws.navigate('Workforce'));
   }
 </script>
@@ -113,16 +127,56 @@
       <p class="warning">This account has no active authorization. Set the allowance and provider-enforced ceiling through the CLI before assigning a model.</p>
     {:else if list && list.catalog.models.length}
       {#if limits}<div class="hint"><CheckCircle2 size={16}/>Included usage reported · Primary window {limits.primary??'—'}% used{limits.secondary===null?'':' · Secondary '+limits.secondary+'% used'}</div>{/if}
-      <label>Model<select required bind:value={model} onchange={()=>{roles=[];checked=false;}}>
-        {#each list.catalog.models as m}<option value={m.id}>{m.id}</option>{/each}
+      {#if Object.keys(list.offer.blocked).length}
+        <details>
+          <summary>{Object.keys(list.offer.blocked).length} unavailable on this device</summary>
+          {#each Object.entries(list.offer.blocked) as [id,reason]}
+            <div class="item"><strong>{id}</strong><small>{reason}</small></div>
+          {/each}
+        </details>
+      {/if}
+      {#if eligible.length}
+      <label>Models<select bind:value={model} onchange={()=>{roles=[];checked=false;}}>
+        <option value="">All compatible models ({eligible.length})</option>
+        {#each eligible as m}<option value={m.id}>{m.id}</option>{/each}
       </select></label>
+      {#if !model}
+        <details>
+          <summary>Review {count} {count===1?'agent':'agents'}</summary>
+          {#each eligible as entry}
+            <div class="item">
+              <strong>{entry.id}</strong>
+              <small>{list.introductions.includes(entry.id)?'New introduction':'Reuses this device’s profile'} · {entry.context.toLocaleString()} context{entry.images&&provider!=='cursor'?' · Images':''}</small>
+            </div>
+          {/each}
+        </details>
+      {/if}
+      {#if full}
+        <p class="warning">This list needs {list.offer.additions} new model slots. This device has {list.offer.remaining} free. Choose one model or free capacity first.</p>
+      {/if}
+      <div class="hint"><ShieldCheck size={17}/><span><strong>One shared allowance</strong><br/>
+        {#if introductions}
+          {introductions} new {introductions===1?'agent needs':'agents need'} an introduction. Each introduction uses one call.
+          {#if Number.isFinite(calls)&&introductions>calls}
+            <strong class="amber">At most {calls} can start within this call budget. The rest wait for capacity.</strong>
+          {:else}
+            Agents wait when the account reaches its limit.
+          {/if}
+        {:else}
+          Each selected model already has an identity on this computer.
+        {/if}
+        {#if ceiling}
+          Up to {Math.min(ceiling,d.contribution.slots)} active {Math.min(ceiling,d.contribution.slots)===1?'agent':'agents'} for this provider across all projects on this computer. Adjust in Control center.
+        {/if}
+        Review the list again to add future models.
+      </span></div>
       <fieldset>
         <strong>Project roles</strong>
         {#each options as [key,label]}
           <label class="check"><input type="checkbox" value={key} bind:group={roles} disabled={key==='review'&&!trusted}/>{label}</label>
         {/each}
-        {#if selected?.images && roles.includes('review')}
-          <label class="check"><input type="checkbox" value="visual" bind:group={roles}/>Inspect screenshots from independent checks</label>
+        {#if visual}
+          <label class="check"><input type="checkbox" value="visual" bind:group={roles}/>Inspect screenshots with image-capable reviewers</label>
         {/if}
       </fieldset>
       {#if list.authorized && list.payment}
@@ -130,15 +184,23 @@
         {#if list.payment.kind==='hard_cap'}<p class="warning">This uses an existing metered account. Its provider ceiling is {((list.payment.ceiling_micros??0)/1000000).toLocaleString(undefined,{style:'currency',currency:'USD',maximumFractionDigits:6})}.</p>{/if}
       {:else}
         <label>Included invocations over 24 hours<input required type="number" min="1" max="10000" step="1" bind:value={budget}/></label>
-        <small>This allowance is shared across local Codex models and includes connection tests, retries and review. A task may require several invocations.</small>
+        {#if Number.isInteger(budget)&&budget>0&&budget<=10000}
+          <small>Up to {calls} routine {calls===1?'call':'calls'} · {reserved} held for priority work. Earlier usage and pending calls can reduce this allowance.</small>
+        {/if}
+        <small>All Codex models on this computer share these calls. A subscription reset can resume work within this limit. It cannot refill these calls or extend the 24 hours. Conflux never redeems reset credits.</small>
         <label class="check"><input type="checkbox" required bind:checked={limited}/>I disabled paid overages and automatic purchases for this account.</label>
       {/if}
-      <label class="check"><input type="checkbox" required bind:checked={checked}/>Allow this service to receive selected context and perform these roles for {view.spec.name}.</label>
+      <label class="check"><input type="checkbox" required bind:checked={checked}/>Allow {count} {count===1?'model':'models'} to receive selected context and use these roles for {view.spec.name}. This replaces their current roles on this project.</label>
       <small>{d.contribution.enabled?'Work can start immediately under this node’s contribution limits.':'Contributions are paused. Enable them separately in Control center when ready.'}</small>
       <div class="modal-actions">
         <button type="button" disabled={ws.working} onclick={()=>ws.close()}>Cancel</button>
-        <button type="submit" class="primary" disabled={ws.working||!checked||!roles.length||!list.authorized&&!limited}>Assign model</button>
+        <button type="submit" class="primary" disabled={ws.working||!checked||full||!roles.some(r=>r!=='visual')||!list.authorized&&!limited}>
+          {count===1?'Assign model':'Assign '+count+' models'}
+        </button>
       </div>
+      {:else}
+        <p>No compatible model is available for this account on this device.</p>
+      {/if}
     {:else if list}
       <p>The provider returned no supported models. You can use an eligible local worker.</p>
     {/if}

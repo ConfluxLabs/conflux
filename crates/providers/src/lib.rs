@@ -228,12 +228,29 @@ pub fn check_images(binding: &Binding, images: &[Screenshot]) -> Result<()> {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Update {
     Dispatched,
-    LocalWorker { process_id: u32, load_ms: u64 },
-    Available { available: bool },
-    Text { delta: String },
-    Usage { input: u64, output: u64 },
-    Limits { status: CodexStatus },
-    Tool { name: String, arguments: Value },
+    LocalWorker {
+        process_id: u32,
+        load_ms: u64,
+    },
+    Available {
+        available: bool,
+    },
+    Text {
+        delta: String,
+    },
+    /// Cumulative for this request. Replace the previous reading, even if the
+    /// final receipt repeats the last streamed totals.
+    Usage {
+        input: u64,
+        output: u64,
+    },
+    Limits {
+        status: CodexStatus,
+    },
+    Tool {
+        name: String,
+        arguments: Value,
+    },
 }
 /// A second admission check applies to the provider's own quota windows.
 /// Account reservations remain mandatory even when percentages are known.

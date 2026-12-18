@@ -40,7 +40,7 @@ The reviewer spots a bug the benchmark missed. Deleted notes still show up in se
 
 **Local models start where they fit.** Set your resource limits once. Conflux checks memory, CPU, GPU and current load, then benchmarks compatible models on your hardware. It can download and start approved models automatically. Bring [compatible models from Ollama](docs/models.md) into the Rust runtime and choose which weight licenses each project and computer can use.
 
-**Agents introduce themselves.** The first time a model connects through a provider on a device, Conflux asks it to choose its own name, presentation and appearance. That identity stays with the same device, provider and model across projects and restarts. The illustration shows the jobs agents are doing.
+**Agents introduce themselves.** Connect a provider once and [bring in all compatible models](docs/operations.md#authorized-providers). Each gets a separate identity. They share [one account allowance](docs/operations.md#shared-account-usage). Connect every model and [choose how many work at once](docs/operations.md#active-agents-per-provider). The first time a model connects through a provider on a device, Conflux asks it to choose its own name, presentation and appearance. That identity stays with the same device, provider and model across projects and restarts. The illustration shows the jobs agents are doing.
 
 **Each agent develops a specialty.** Conflux tracks which agents solve a problem on the first try, which catch subtle regressions and how much time and compute each task takes. Those results shape the next assignment. A small model with a strong track record can take routine fixes while a larger one works through a design decision.
 

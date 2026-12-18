@@ -57,6 +57,12 @@ impl Messages {
                         .context("invalid token total")?;
                 }
             }
+            // Preserve the provider's first measurement if the stream is
+            // interrupted before the final message_delta.
+            stream(Update::Usage {
+                input: self.input,
+                output: usage["output_tokens"].as_u64().unwrap_or_default(),
+            });
             self.started = true;
             return Ok(());
         }
@@ -108,6 +114,10 @@ impl Messages {
                     let n = usage.as_u64().context("invalid output usage")?;
                     ensure!(n >= self.output, "non-cumulative token usage");
                     self.output = n;
+                    stream(Update::Usage {
+                        input: self.input,
+                        output: n,
+                    });
                 }
                 if !data["delta"]["stop_reason"].is_null() {
                     let reason = data["delta"]["stop_reason"]
@@ -449,10 +459,6 @@ async fn parse(
     }
     ensure!(result.complete, "incomplete Anthropic stream");
     if result.reason.as_deref() != Some("end_turn") {
-        s(Update::Usage {
-            input: result.input,
-            output: result.output,
-        });
         bail!("Claude did not finish the requested turn")
     }
     Ok(Completion {

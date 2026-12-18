@@ -9,6 +9,8 @@
   let {ws}:Desk=$props();
   let d=$derived(ws.data!);
   let view=$derived(ws.view);
+  let hosted=$derived(d.bindings.filter(b=>b.account&&!b.disabled&&b.projects.includes(ws.project)));
+  let connected=$derived(hosted.filter(b=>b.registered??!!view?.agents[b.agent]).length);
   const columns=[
     {label:'Queue',states:['ready','proposed','reopened'],color:'blue'},
     {label:'Working',states:['running','claimed'],color:'mint'},
@@ -52,14 +54,31 @@
     </section>
   {/if}
   <section class="panel">
-    <div class="panel-title"><h2>Local providers</h2><button class="text-btn" onclick={()=>ws.navigate('Resources')}>Allowances<ArrowUpRight size={14}/></button></div>
+    <div class="panel-title"><h2>Models on this computer</h2>
+      <div class="row">
+        {#if d.contribution.provider_slots}<button class="text-btn" onclick={()=>ws.open('settings','agents')}>Agent limits</button>{/if}
+        <button class="text-btn" onclick={()=>ws.navigate('Resources')}>Allowances<ArrowUpRight size={14}/></button>
+      </div>
+    </div>
+    {#if hosted.length}
+      <div class="line"><strong>Hosted agents on this project</strong><b>{connected} / {hosted.length} connected</b></div>
+      <progress aria-label="Hosted agents connected" value={connected} max={hosted.length}></progress>
+      {#if connected<hosted.length}
+        <small>{!d.contribution.enabled?'Contributions are paused. Enable them in Control center when ready.':
+          view?.paused?'The project is paused.':'New introductions run within each account’s shared allowance.'}</small>
+      {/if}
+    {/if}
     {#each d.bindings as b}
-      <div class="list-item"><Network size={18}/><div class="grow"><strong>{label(b.provider)} · {b.model}</strong><small>{b.skills.join(' · ')}{b.retry_threads!=null?' · CPU retry with '+b.retry_threads+' thread'+(b.retry_threads===1?'':'s'):''}{b.load_ms!=null?' · Loaded in '+(b.load_ms/1000).toFixed(1)+' s':''}</small></div>
+      {@const ceiling=d.contribution.provider_slots?.[b.provider]}
+      {@const full=ceiling&&d.jobs.filter(j=>j.provider===b.provider).length>=ceiling}
+      <div class="list-item"><Network size={18}/><div class="grow"><strong>{label(b.provider)} · {b.model}</strong><small>{b.account?b.account+' · ':''}{b.skills.join(' · ')}{b.retry_threads!=null?' · CPU retry with '+b.retry_threads+' thread'+(b.retry_threads===1?'':'s'):''}{b.load_ms!=null?' · Loaded in '+(b.load_ms/1000).toFixed(1)+' s':''}</small></div>
         {#if b.retry_at && b.retry_at>d.time && !b.disabled && b.projects.includes(ws.project)}
           <Badge value="blocked" text={(b.provider==='local'?'Memory retry':'Retry')+' in '+(b.retry_at-d.time)+' s'}/>
         {:else}
           {#if b.disabled}<Badge value="disabled"/>
           {:else if !b.projects.includes(ws.project)}<Badge value="unassigned"/>
+          {:else if b.account&&d.jobs.some(j=>j.agent===b.agent&&j.project===ws.project&&j.label==='Connecting')}<Badge value="running" text="Connecting"/>
+          {:else if b.account&&b.budget&&!(b.registered??!!view?.agents[b.agent])}<Badge value="pending" text={full?'Provider at limit':'Awaiting introduction'}/>
           {:else if b.budget}<Badge value="enabled"/>
           {:else if b.directed_budget}<Badge value="reserved" text="Human and critical only"/>
           {:else}<Badge value="blocked" text="Budget unavailable"/>{/if}

@@ -1,9 +1,12 @@
-//! Owner-only account setup. The desktop can select a listed model and
+//! Owner-only account setup. The desktop can select a model or catalog and
 //! narrow project roles. A metered budget is established separately through
 //! the private CLI, and never inferred from a token estimate or provider label.
 use super::*;
 use conflux_providers::{Binding, Catalog, Endpoint, Payment};
 use conflux_store::Allowance;
+
+mod catalog;
+pub(crate) mod usage;
 use std::collections::BTreeSet;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
@@ -13,11 +16,15 @@ pub struct Source {
     pub provider: String,
     pub account: Id,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderSetup {
     pub source: Source,
+    /// Exactly one of a single model or the reviewed catalog fingerprint.
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub approved_catalog: Option<Id>,
     pub skills: BTreeSet<String>,
     #[serde(default)]
     pub included_limit: u64,
@@ -61,8 +68,8 @@ impl Source {
             "invalid provider or account alias"
         );
         ensure!(
-            self.provider != "codex" || self.account == "codex-included",
-            "use the dedicated Codex account on this device"
+            (self.provider == "codex") == (self.account == "codex-included"),
+            "the codex-included account is dedicated to Codex on this device"
         );
         Ok(())
     }
@@ -151,6 +158,7 @@ impl Runtime {
         // A new login needs its own consent. Settled usage and unresolved holds stay put.
         self.db
             .remove_local("account-authorization/codex-included")?;
+        self.db.remove_local("limits/account/codex-included")?;
         if logout {
             conflux_providers::codex_logout(&executable, &home).await
         } else {
@@ -240,12 +248,29 @@ impl Runtime {
 
     pub(crate) async fn provider_models(&self, s: &Source) -> Result<Value> {
         let endpoint = self.endpoint(s)?;
+        let rev = self.state.lock().configuration.child_token();
+        ensure!(
+            s.provider != "codex" || self.sign_in.lock().is_none(),
+            "finish changing your Codex account first"
+        );
         let terms = self.previous(s)?;
-        let catalog = endpoint.discover(&s.account).await?;
+        let catalog = tokio::select! {
+            _=rev.cancelled()=>bail!("provider settings changed during discovery"),
+            result=endpoint.discover(&s.account)=>result?,
+        };
+        // A slow response must not restore a session's private readings after
+        // the owner changed logins, updated settings or withdrew the grant.
+        let state = self.state.lock();
+        ensure!(!rev.is_cancelled(), "refresh the provider list");
         let allowance = self.db.allowance(&s.account)?;
+        let offer = catalog::Offer::new(&state.settings, s, &catalog)?;
+        let introductions = offer.introductions(&self.db, s)?;
+        if let Some(status) = &catalog.limits {
+            self.observe_limits(&s.account, status)?;
+        }
         Ok(
-            json!({"catalog":catalog,"authorized":terms.as_ref().is_some_and(|p|p.validate(&s.provider,now()).is_ok()),
-            "payment":terms,"allowance":allowance}),
+            json!({"catalog":catalog,"offer":offer,"introductions":introductions,"authorized":terms.as_ref().is_some_and(|p|p.validate(&s.provider,now()).is_ok()),
+            "payment":terms,"allowance":allowance,"routine_calls":allowance.available(now(),false).units}),
         )
     }
     pub(crate) async fn setup_provider(&self, project: &str, opts: ProviderSetup) -> Result<()> {
@@ -303,6 +328,14 @@ impl Runtime {
                 binding.payment = payment.clone();
             }
         }
+        if let Some(status) = &catalog.limits {
+            let _state = self.state.lock();
+            ensure!(
+                !rev.is_cancelled(),
+                "provider settings changed during setup"
+            );
+            self.observe_limits(&source.account, status)?;
+        }
         if config.vm.is_none() {
             let vm = self.bundled_vm(&config.guest_defaults)?;
             std::fs::create_dir_all(&vm.scratch)?;
@@ -314,7 +347,7 @@ impl Runtime {
                 .projects
                 .insert(project.into(), Assignment::new(view.spec.clone()));
         }
-        Self::grant_provider(
+        Self::grant_selection(
             &mut config,
             &view,
             owner.trusted,
@@ -391,7 +424,8 @@ impl Runtime {
             "independent review requires a trusted peer"
         );
         ensure!(
-            !opts.skills.contains("visual") || (model.images && opts.skills.contains("review")),
+            !opts.skills.contains("visual")
+                || (model.images && source.provider != "cursor" && opts.skills.contains("review")),
             "model cannot perform visual review"
         );
         let a = config
@@ -436,6 +470,7 @@ impl Runtime {
                 && record.payment == payment,
             "existing model uses different credentials or is disabled"
         );
+        record.context = record.context.min(model.context);
         for other in &record.projects {
             if let Some(a) = config.projects.get_mut(other) {
                 a.grants
@@ -463,6 +498,8 @@ impl Runtime {
             .db
             .local::<Authorization>(&format!("account-authorization/{account}"))?;
         let allowance = self.db.allowance(account)?;
+        let usage = self.db.account_usage(account)?;
+        let summary = self.account_summary(account, &allowance, usage.tokens)?;
         let active: Vec<_> = allowance
             .outstanding
             .keys()
@@ -473,7 +510,7 @@ impl Runtime {
         Ok(
             json!({"account":account,"authorization":authorization,"models":models,
             "remaining":allowance.available(now(),false),"urgent":allowance.available(now(),true),
-            "allowance":allowance,"in_flight":active}),
+            "allowance":allowance,"in_flight":active,"usage":summary,"model_usage":usage.models}),
         )
     }
     pub(crate) fn settle_account(
@@ -579,6 +616,18 @@ mod tests {
         }
     }
     #[test]
+    fn the_included_login_alias_cannot_be_reused_for_another_provider() -> Result<()> {
+        let mut other = source();
+        other.check()?;
+        other.provider = "cursor".into();
+        assert!(other.check().is_err());
+        other.account = "cursor-team".into();
+        other.check()?;
+        other.provider = "codex".into();
+        assert!(other.check().is_err());
+        Ok(())
+    }
+    #[test]
     fn roles_are_limited_to_the_grant_and_model_capabilities() -> Result<()> {
         let mut v = View {
             project: "sample".into(),
@@ -589,6 +638,7 @@ mod tests {
         let mut options = ProviderSetup {
             source: source(),
             model: "model-v1".into(),
+            approved_catalog: None,
             skills: ["assist".to_owned()].into(),
             included_limit: 0,
             overages_disabled: false,
@@ -654,6 +704,7 @@ mod tests {
         };
         let settings = ProviderSetup {
             source: source.clone(),
+            approved_catalog: None,
             model: "test".into(),
             skills: ["assist".into()].into(),
             included_limit: 0,

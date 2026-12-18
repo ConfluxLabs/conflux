@@ -2,12 +2,15 @@
   import {onMount,untrack} from 'svelte';
   import {Copy,LockKeyhole,RefreshCw,ShieldOff} from '@lucide/svelte';
   import type {Desk} from './workspace.svelte';
-  import {request,short} from './client';
+  import {request,short,number,type AccountUsage,type TokenTotals} from './client';
+  import Usage from './AccountUsage.svelte';
   let {ws}:Desk=$props();
   const account=untrack(()=>ws.modal!.id);
   type Cost={micros:number;units:number};
   type Payment={expires:number;kind:string;ceiling_micros?:number};
   type Status={
+    usage:AccountUsage;
+    model_usage:{model:string;provider:string;tokens:TokenTotals}[];
     authorization:{provider:string;payment:Payment}|null;
     allowance:{capacity:number;spent:number;billed_micros:number;cap_micros:number;outstanding:Record<string,Cost>};
     in_flight:string[];remaining:Cost;urgent:Cost;
@@ -60,10 +63,24 @@
         {grant.payment.kind==='included'?'Included usage only':'Metered · hard ceiling '+money(grant.payment.ceiling_micros??0)}
         · {authorized?'Expires':'Expired'} {when(grant.payment.expires)}</div>
     {:else}<p>Authorization is inactive. Usage and open reservations remain on this computer.</p>{/if}
+    {#if data.usage}<Usage usage={data.usage} detailed/>{/if}
+    {#if data.model_usage?.length}
+      <details>
+        <summary>Tokens by model · {data.model_usage.length}</summary>
+        {#each data.model_usage as row}
+          <div class="item">
+            <strong>{row.model}</strong>
+            <div class="line"><span>{row.provider} · {number(row.tokens.calls)} calls</span>
+              <b>{number(row.tokens.input)} in · {number(row.tokens.output)} out</b></div>
+            {#if row.tokens.unreported}<small class="amber">{number(row.tokens.unreported)} without token reports</small>{/if}
+          </div>
+        {/each}
+      </details>
+    {/if}
     <dl>
-      <dt>Invocations</dt><dd>{data.allowance.spent} / {data.allowance.capacity}</dd>
-      <dt>Remaining for routine work</dt><dd>{authorized?data.remaining.units:0}</dd>
-      <dt>Remaining for directed work</dt><dd>{authorized?data.urgent.units:0}</dd>
+      <dt>Local invocations</dt><dd>{data.allowance.spent} / {data.allowance.capacity}</dd>
+      <dt>Routine calls in local budget</dt><dd>{authorized?data.remaining.units:0}</dd>
+      <dt>Directed calls in local budget</dt><dd>{authorized?data.urgent.units:0}</dd>
       <dt>Settled charges</dt><dd>{money(data.allowance.billed_micros)}</dd>
       <dt>Local spending limit</dt><dd>{money(data.allowance.cap_micros)}</dd>
     </dl>
