@@ -276,6 +276,29 @@ async fn check_interruption(during_check: bool) -> Result<()> {
     // Exercise cancellation at both startup and during a real second command.
     rt.pressure(reading(Some(600)));
     assert_eq!(reason()?, "Queued for validation on this computer");
+    // A validator has no model but its private guest still needs a disk.
+    {
+        let mut state = rt.state.lock();
+        let live = reservations::Load {
+            memory_mib: 8192,
+            disk_mib: 2048,
+        };
+        let held = reservations::Load {
+            memory_mib: 0,
+            disk_mib: 2048,
+        };
+        assert!(state.reservations.acquire("another-guest", live, held));
+    }
+    rt.dispatch()?;
+    assert!(rt.state.lock().jobs.is_empty());
+    assert!(
+        reason()?
+            .as_str()
+            .unwrap()
+            .contains("disk space, 0 MiB available")
+    );
+    rt.state.lock().reservations.release("another-guest");
+    assert_eq!(reason()?, "Queued for validation on this computer");
     rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Full { project: id() };
     assert_eq!(reason()?, "Outside project focus on this computer");
     rt.dispatch()?;

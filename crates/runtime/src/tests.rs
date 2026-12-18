@@ -1713,6 +1713,60 @@ async fn resume_large_edit_across_restart() -> Result<()> {
         json!(["Outside project focus on this computer"])
     );
     rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Dynamic;
+    // Another call may still hold its place while this draft is ready to
+    // resume. Never advertise a bid dispatch cannot admit.
+    let busy = job(&first, "other-call");
+    let rules = rt.state.lock().settings.contribution.clone();
+    rt.state.lock().jobs.insert(busy.key.clone(), busy.clone());
+    let full = check_board()?;
+    assert_eq!(full["bids"], json!([]));
+    assert!(
+        full["waiting"][&task]
+            .to_string()
+            .contains("All work slots")
+    );
+    rt.state.lock().settings.contribution.slots = 2;
+    let capped = check_board()?;
+    assert_eq!(capped["bids"], json!([]));
+    assert!(
+        capped["waiting"][&task]
+            .to_string()
+            .contains("Provider at its agent limit")
+    );
+    rt.state.lock().settings.contribution.provider_slots.local = 2;
+    let free = check_board()?;
+    assert_eq!(free["bids"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        free["bids"][0]["agent"],
+        workflow::identity(&who.id(), &second)
+    );
+    assert!(free["waiting"][&task].is_null());
+    {
+        let mut state = rt.state.lock();
+        let need = workflow::job_load(
+            Some(&first),
+            state.settings.vm.as_ref().map(|vm| &vm.limits),
+        );
+        let partial = reservations::Load {
+            memory_mib: need.memory_mib + 997,
+            disk_mib: 5000,
+        };
+        assert!(state.reservations.acquire(&busy.key, partial, need));
+    }
+    let held = check_board()?;
+    assert_eq!(held["bids"], json!([]));
+    let why = held["waiting"][&task].to_string();
+    assert!(
+        why.contains("4608 MiB of memory, 997 MiB available"),
+        "{why}"
+    );
+    {
+        let mut state = rt.state.lock();
+        state.reservations.release(&busy.key);
+        state.jobs.remove(&busy.key);
+        state.settings.contribution = rules;
+    }
+    assert_eq!(check_board()?["bids"].as_array().unwrap().len(), 2);
     let retry = now() + 180;
     let first_key = format!("provider/{}", first.id);
     let second_key = format!("provider/{}", second.id);

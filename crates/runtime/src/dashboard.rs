@@ -155,6 +155,7 @@ impl Runtime {
             activity,
             workers,
             adapters,
+            testing_hardware,
             preparing,
             progress,
             retry,
@@ -172,6 +173,7 @@ impl Runtime {
                 i.feed.clone(),
                 i.workers.clone(),
                 i.adapters.keys().cloned().collect::<BTreeSet<_>>(),
+                i.testing_hardware(),
                 i.installation
                     .as_ref()
                     .filter(|i| i.kind == "cargo")
@@ -260,6 +262,13 @@ impl Runtime {
                 Some("Outside project focus on this computer")
             } else if preparing.as_ref() == Some(&v.project) {
                 Some("Preparing the offline registry")
+            } else if testing_hardware {
+                Some("Testing this computer")
+            } else if jobs
+                .values()
+                .any(|j| matches!(j.op, Operation::Baseline | Operation::Benchmark { .. }))
+            {
+                Some("A baseline or benchmark is running on this computer")
             } else {
                 None
             }
@@ -375,6 +384,8 @@ impl Runtime {
                 view: v,
                 settings: &settings,
                 jobs: &jobs,
+                remaining: reservations
+                    .remaining(reservations::Load::available(&settings, &health)),
                 retry: &retry,
                 links: &links,
                 health: &health,
@@ -434,6 +445,15 @@ impl Runtime {
                 .filter_map(|b| {
                     let until = retry.get(&format!("provider/{}", b.id))?;
                     (*until > at).then(|| (identity(&node, b), *until))
+                })
+                .collect();
+            let held: Map<_> = settings
+                .bindings
+                .values()
+                .filter_map(|b| {
+                    reviews
+                        .slot_hold(Some(b))
+                        .map(|why| (identity(&node, b), why))
                 })
                 .collect();
             for high in [true, false] {
@@ -498,11 +518,18 @@ impl Runtime {
                         reasons.insert("Connect a worker to this project".into());
                     } else {
                         let mut next = None;
+                        let mut slot_holds = BTreeSet::new();
                         for (a, cap) in &agents {
                             let Err(why) = eligible(cap, a, t) else {
-                                let until = deferred.get(&a.id()).copied().unwrap_or(0);
+                                let id = a.id();
+                                let until = deferred.get(&id).copied().unwrap_or(0);
                                 next = Some(until.min(next.unwrap_or(u64::MAX)));
                                 if until == 0 {
+                                    if let Some(why) = held.get(&id) {
+                                        slot_holds.insert(format!("{} · {why}", a.profile.name));
+                                        continue;
+                                    }
+                                    slot_holds.clear();
                                     break;
                                 }
                                 continue;
@@ -526,8 +553,30 @@ impl Runtime {
                                 }
                                 "capability" => "Implementation role unavailable".into(),
                                 "project access" => "Worker not enrolled".into(),
+                                "resources" if t.work.needs.cores > cap.cores => {
+                                    format!("Needs {} CPU cores", t.work.needs.cores)
+                                }
+                                "resources" if t.work.needs.gpu && !cap.gpu => {
+                                    "Requires a GPU in the guest".into()
+                                }
                                 "resources" => {
-                                    "Insufficient CPU, GPU, memory or disk capacity".into()
+                                    let needs = &t.work.needs;
+                                    let limits = settings.vm.as_ref().map(|vm| &vm.limits);
+                                    if limits.is_some_and(|l| l.memory_mib < needs.ram_mib) {
+                                        format!(
+                                            "Needs a guest with {} MiB of memory",
+                                            needs.ram_mib
+                                        )
+                                    } else if limits.is_some_and(|l| l.disk_mib < needs.disk_mib) {
+                                        format!(
+                                            "Needs a guest with {} MiB of writable disk space",
+                                            needs.disk_mib
+                                        )
+                                    } else {
+                                        held.get(&a.id()).cloned().unwrap_or_else(|| {
+                                            "Waiting for memory or disk space".into()
+                                        })
+                                    }
                                 }
                                 "architecture" => format!("Requires {}", t.work.needs.architecture),
                                 "toolchain" => "Required toolchain missing".into(),
@@ -536,13 +585,14 @@ impl Runtime {
                             reasons.insert(format!("{} · {detail}", a.profile.name));
                         }
                         if let Some(earliest) = next {
-                            reasons.clear();
+                            reasons = slot_holds;
                             let task_retry = retry
                                 .get(&format!("{}/work/{}", v.project, t.id))
                                 .copied()
                                 .unwrap_or(0);
                             let until = task_retry.max(earliest);
                             if until > at {
+                                reasons.clear();
                                 work_retries.insert(t.id.clone(), until);
                                 reasons.insert(format!(
                                     "Retry in {} s if resources are available",
@@ -561,6 +611,7 @@ impl Runtime {
                         .filter(|b| {
                             !waiting_snapshot
                                 && !deferred.contains_key(&b.agent)
+                                && !held.contains_key(&b.agent)
                                 && !waiting.contains_key(&b.task)
                                 && workflow::directed(v.tasks[&b.task].priority) == high
                                 && inputs.task(v, &v.tasks[&b.task])

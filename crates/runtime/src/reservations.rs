@@ -10,6 +10,40 @@ pub(crate) struct Load {
     pub disk_mib: u64,
 }
 
+impl Load {
+    /// Headroom before admitting new jobs. The dashboard uses the same
+    /// floors and disk as dispatch, including with external model providers.
+    pub fn available(settings: &Settings, health: &Health) -> Self {
+        Self {
+            memory_mib: health
+                .free_mib
+                .saturating_sub(u64::from(settings.contribution.min_free_mib)),
+            disk_mib: settings.vm.as_ref().map_or(0, |vm| {
+                conflux_isolation::free_mib(&vm.scratch)
+                    .unwrap_or_default()
+                    .saturating_sub(u64::from(vm.limits.min_free_mib))
+            }),
+        }
+    }
+
+    pub fn fits(self, need: Self) -> bool {
+        self.memory_mib >= need.memory_mib && self.disk_mib >= need.disk_mib
+    }
+
+    pub fn shortfall(self, need: Self) -> Option<String> {
+        let (resource, required, available) = if self.memory_mib < need.memory_mib {
+            ("memory", need.memory_mib, self.memory_mib)
+        } else if self.disk_mib < need.disk_mib {
+            ("disk space", need.disk_mib, self.disk_mib)
+        } else {
+            return None;
+        };
+        Some(format!(
+            "Needs {required} MiB of {resource}, {available} MiB available after reserves"
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Pool {
     held: u64,
@@ -47,10 +81,14 @@ pub(crate) struct Reservations {
 }
 
 impl Reservations {
+    pub fn remaining(&self, live: Load) -> Load {
+        Load {
+            memory_mib: self.memory.usable(live.memory_mib),
+            disk_mib: self.disk.usable(live.disk_mib),
+        }
+    }
     pub fn fits(&self, key: &str, live: Load, need: Load) -> bool {
-        !self.held.contains_key(key)
-            && self.memory.usable(live.memory_mib) >= need.memory_mib
-            && self.disk.usable(live.disk_mib) >= need.disk_mib
+        !self.held.contains_key(key) && self.remaining(live).fits(need)
     }
 
     pub fn acquire(&mut self, key: &str, live: Load, need: Load) -> bool {
@@ -107,6 +145,33 @@ mod tests {
         assert!(!pool.acquire("third", sample, load(1097, 0)));
         pool.release("first");
         assert!(pool.acquire("third", load(8192, 16384), load(8192, 16384)));
+    }
+
+    #[test]
+    fn explanations_use_the_same_capacity_as_dispatch() {
+        let mut pool = Reservations::default();
+        let live = load(7141, 4096);
+        let writer = load(2560, 512);
+        assert!(pool.acquire("review", live, load(6144, 512)));
+        let remaining = pool.remaining(live);
+        assert_eq!(remaining, load(997, 3584));
+        assert_eq!(
+            remaining.shortfall(writer).as_deref(),
+            Some("Needs 2560 MiB of memory, 997 MiB available after reserves")
+        );
+        for sample in [live, load(8192, 1024), load(997, 256)] {
+            assert_eq!(
+                pool.remaining(sample).shortfall(writer).is_none(),
+                pool.fits("writer", sample, writer)
+            );
+        }
+        pool.release("review");
+        assert!(pool.remaining(live).shortfall(writer).is_none());
+        assert_eq!(
+            pool.remaining(load(3000, 128)).shortfall(writer).as_deref(),
+            Some("Needs 512 MiB of disk space, 128 MiB available after reserves")
+        );
+        assert!(pool.remaining(writer).shortfall(writer).is_none());
     }
 
     #[test]

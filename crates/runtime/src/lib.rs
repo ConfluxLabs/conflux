@@ -62,7 +62,7 @@ pub struct Link {
     /// Local wall time when this uninterrupted stretch of pulls began.
     pub pulling_since: Option<u64>,
     pub last_pull_ms: Option<u64>,
-    /// Completed pulls on a fresh connection after a stalled first exchange.
+    /// Pulls recovered after a stalled exchange or overlapping policy change.
     pub reconnects: u64,
     #[serde(skip)]
     active_pulls: usize,

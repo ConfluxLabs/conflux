@@ -61,6 +61,42 @@ pub(crate) fn provider_full(
         >= limit
 }
 
+pub(crate) fn binding_hold(
+    running: &Map<Job>,
+    rules: &conflux_inference::Contribution,
+    binding: &Binding,
+) -> Option<&'static str> {
+    if running
+        .values()
+        .any(|j| j.binding_id() == Some(binding.id.as_str()))
+    {
+        Some("Worker busy")
+    } else if provider_full(running, rules, binding.endpoint.kind()) {
+        Some("Provider at its agent limit")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn review_full(running: &Map<Job>, candidate: &str) -> bool {
+    running
+        .values()
+        .filter(|j| matches!(&j.op, Operation::Review {candidate: id} if id == candidate))
+        .take(2)
+        .count()
+        >= 2
+}
+
+pub(crate) fn job_load(
+    binding: Option<&Binding>,
+    guest: Option<&conflux_isolation::Limits>,
+) -> reservations::Load {
+    reservations::Load {
+        memory_mib: binding.map_or(0, model_memory) + guest.map_or(0, |l| u64::from(l.memory_mib)),
+        disk_mib: guest.map_or(0, |l| u64::from(l.disk_mib)),
+    }
+}
+
 impl Job {
     pub(crate) fn provider_kind(&self) -> Option<&'static str> {
         self.provider.as_ref().map(|p| p.binding().endpoint.kind())
@@ -88,39 +124,30 @@ impl Job {
     }
     fn conflicts(&self, running: &Map<Job>, rules: &conflux_inference::Contribution) -> bool {
         if self
-            .provider_kind()
-            .is_some_and(|kind| provider_full(running, rules, kind))
+            .provider
+            .as_ref()
+            .is_some_and(|p| binding_hold(running, rules, p.binding()).is_some())
         {
             return true;
         }
-        if running.contains_key(&self.key) || running.values().any(|job| {
-            self.binding_id().is_some_and(|id| job.binding_id() == Some(id))
-            // One candidate at a time may move a project's repository bases.
-            || (self.project == job.project && matches!(self.op, Operation::Publish{..}) && matches!(job.op, Operation::Publish{..}))
-        }) {
+        // One candidate at a time may move a project's repository bases.
+        if running.contains_key(&self.key)
+            || (matches!(self.op, Operation::Publish { .. })
+                && running.values().any(|job| {
+                    self.project == job.project && matches!(job.op, Operation::Publish { .. })
+                }))
+        {
             return true;
         }
         if let Operation::Review { candidate } = &self.op {
-            return running
-                .values()
-                .filter(|j| matches!(&j.op,Operation::Review{candidate:k} if k==candidate))
-                .take(2)
-                .count()
-                >= 2;
+            return review_full(running, candidate);
         }
         false
     }
 
     fn load(&self, limits: Option<&conflux_isolation::Limits>) -> reservations::Load {
         let boot = limits.filter(|_| self.op.automatic_guest());
-        reservations::Load {
-            memory_mib: self
-                .provider
-                .as_ref()
-                .map_or(0, |p| model_memory(p.binding()))
-                + boot.map_or(0, |l| u64::from(l.memory_mib)),
-            disk_mib: boot.map_or(0, |l| u64::from(l.disk_mib)),
-        }
+        job_load(self.provider.as_ref().map(|p| p.binding()), boot)
     }
     pub(crate) fn worker(&self) -> Result<&str> {
         self.agent.as_deref().context("missing agent")
@@ -221,15 +248,8 @@ pub(crate) fn capacity(
     let vm = settings.vm.as_ref();
     let local = matches!(b.endpoint, Endpoint::Local { .. });
     let lim = vm.map(|cfg| cfg.limits.clone()).unwrap_or_default();
-    let floor = u64::from(settings.contribution.min_free_mib);
-    let memory = h
-        .free_mib
-        .saturating_sub(floor)
-        .saturating_sub(model_memory(b));
-    let disk = vm
-        .and_then(|vm| conflux_isolation::free_mib(&vm.scratch).ok())
-        .unwrap_or_default()
-        .saturating_sub(lim.min_free_mib as u64);
+    let available = reservations::Load::available(settings, h);
+    let memory = available.memory_mib.saturating_sub(model_memory(b));
     Capacity {
         authorized: permitted(settings, v, b)
             && settings
@@ -251,7 +271,7 @@ pub(crate) fn capacity(
         tools: v.spec.toolchains.keys().cloned().collect(),
         cores: lim.cores.min(h.cores),
         ram_mib: (lim.memory_mib as u64).min(memory) as u32,
-        disk_mib: (lim.disk_mib as u64).min(disk) as u32,
+        disk_mib: (lim.disk_mib as u64).min(available.disk_mib) as u32,
         gpu: false,
         token_limit: settings.max_tokens,
         seconds: lim.seconds,
@@ -724,15 +744,10 @@ impl Runtime {
         }
         choices.sort_by(|(rank, a), (other, b)| other.cmp(rank).then(a.key.cmp(&b.key)));
         let vm_limit = settings.vm.as_ref().map(|cfg| &cfg.limits);
-        let mut free = h
-            .free_mib
-            .saturating_sub(settings.contribution.min_free_mib as u64);
-        let mut disk = settings
-            .vm
-            .as_ref()
-            .and_then(|v| conflux_isolation::free_mib(&v.scratch).ok())
-            .unwrap_or_default()
-            .saturating_sub(vm_limit.map_or(0, |l| l.min_free_mib as u64));
+        let reservations::Load {
+            memory_mib: mut free,
+            disk_mib: mut disk,
+        } = reservations::Load::available(&settings, &h);
         while active.len() < usize::from(settings.contribution.slots) {
             // Start with eligible bids, including holds for models that are
             // still loading. Rebuild the distribution for each free slot.

@@ -5,7 +5,7 @@ use conflux_scheduler::can_review;
 
 #[derive(Serialize)]
 pub(super) struct ValidationQueue {
-    pub reason: &'static str,
+    pub reason: String,
     pub needs_another_device: bool,
     remote: usize,
     remote_online: usize,
@@ -24,7 +24,7 @@ pub(super) struct ReviewQueue {
 #[derive(Serialize)]
 struct LocalReview {
     agent: Id,
-    reason: &'static str,
+    reason: String,
     retry_at: Option<u64>,
 }
 
@@ -34,6 +34,7 @@ pub(super) struct ReviewContext<'a> {
     pub view: &'a View,
     pub settings: &'a Settings,
     pub jobs: &'a Map<Job>,
+    pub remaining: reservations::Load,
     pub retry: &'a Map<u64>,
     pub links: &'a Map<Link>,
     pub health: &'a Health,
@@ -47,6 +48,21 @@ pub(super) struct ReviewContext<'a> {
 }
 
 impl ReviewContext<'_> {
+    /// A worker can be qualified without a slot for its next isolated job.
+    /// Include reservations from the rest of the device, even other projects.
+    pub(super) fn slot_hold(&self, binding: Option<&conflux_providers::Binding>) -> Option<String> {
+        let rules = &self.settings.contribution;
+        if self.jobs.len() >= usize::from(rules.slots) {
+            return Some("All work slots on this computer are in use".into());
+        }
+        if let Some(reason) = binding.and_then(|b| workflow::binding_hold(self.jobs, rules, b)) {
+            return Some(reason.into());
+        }
+        let vm = self.settings.vm.as_ref()?;
+        self.remaining
+            .shortfall(workflow::job_load(binding, Some(&vm.limits)))
+    }
+
     fn connected(&self, grant: &Grant) -> bool {
         self.links.values().any(|l| {
             l.project == self.view.project
@@ -66,6 +82,7 @@ impl ReviewContext<'_> {
         };
         let assignment = self.settings.projects.get(&v.project);
         let needs_another_device = !c.allows_validation_on(&v.agents, self.node);
+        let slot = self.slot_hold(None);
         let reason = if self.jobs.contains_key(&key) {
             "Running checks in a private guest"
         } else if needs_another_device {
@@ -100,7 +117,8 @@ impl ReviewContext<'_> {
         } else if self.retry.get(&key).is_some_and(|until| *until > self.at) {
             "Waiting to retry validation"
         } else {
-            "Queued for validation on this computer"
+            slot.as_deref()
+                .unwrap_or("Queued for validation on this computer")
         };
         let mut remote = 0;
         let mut remote_online = 0;
@@ -113,7 +131,7 @@ impl ReviewContext<'_> {
             }
         }
         ValidationQueue {
-            reason,
+            reason: reason.into(),
             needs_another_device,
             remote,
             remote_online,
@@ -144,7 +162,7 @@ impl ReviewContext<'_> {
             .max();
         let is_local = matches!(b.endpoint, Endpoint::Local { .. });
         let urgent = workflow::directed(v.tasks[&c.task].priority);
-        let cfg = self.settings.vm.as_ref();
+        let slot = self.slot_hold(Some(b));
         let cap = capacity(
             self.db,
             v,
@@ -181,26 +199,14 @@ impl ReviewContext<'_> {
             "Temporary retry delay"
         } else if cap.funding.is_none() {
             "Insufficient authorized allowance"
-        } else if cfg.is_some_and(|vm| cap.disk_mib < vm.limits.disk_mib) {
-            "Waiting for disk space"
-        } else if cfg.is_some_and(|vm| cap.ram_mib < vm.limits.memory_mib) {
-            "Waiting for memory"
-        } else if self.jobs.len() >= usize::from(self.settings.contribution.slots)
-            || self
-                .jobs
-                .values()
-                .any(|j| j.binding_id() == Some(b.id.as_str()))
-        {
-            "Worker busy"
-        } else if workflow::provider_full(self.jobs, &self.settings.contribution, b.endpoint.kind())
-        {
-            "Provider at its agent limit"
+        } else if workflow::review_full(self.jobs, &c.id) {
+            "Two reviews already in progress"
         } else {
-            "Queued for review"
+            slot.as_deref().unwrap_or("Queued for review")
         };
         Some(LocalReview {
             agent: agent.into(),
-            reason,
+            reason: reason.into(),
             retry_at,
         })
     }

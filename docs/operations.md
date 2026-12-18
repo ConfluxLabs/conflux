@@ -216,6 +216,10 @@ For example, set the total to three, Codex to two and Claude to one. Ten connect
 - Changing only these limits lets running jobs finish. Lowering a limit stops new starts until the number of active jobs falls below the new maximum. Choose **Stop local work** for immediate interruption.
 - Several local models can require significantly more memory. When multiple CPU models can run together, Conflux divides available CPU threads between them before loading weights. The live pressure checks can still interrupt and retry work. A worker never receives more threads than its configured limit.
 
+If fewer agents are running than expected, open **Intelligence → Why work is waiting here** or select a waiting task. The dashboard checks the device and provider limits, then checks the space available for the model and its private VM. A busy agent can become available when work in another project finishes. Validation and review show their own reasons in **Reviews**.
+
+For example, with 8,165 MiB free, a 1,024 MiB reserve and a reviewer holding 6,144 MiB, only 997 MiB remains for a second job. A writer that needs 2,560 MiB waits for capacity. Its saved draft and place in the queue survive the wait. Raising the agent limit alone cannot supply the missing memory.
+
 For a headless node, read the current settings or change just the limits you name.
 
 ```sh
