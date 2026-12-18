@@ -106,7 +106,7 @@
   let raw=$state(editing?JSON.stringify(view?.spec,null,2):'');
   let picker=$state<HTMLInputElement>();
   let template=$state<Spec|null>(null);
-  const presets={game:'game_pilot',exports:'game_exports',read:'conflux_checks',test:'conflux_regression',schedule:'conflux_scheduling'} as const satisfies Record<string,LocalTemplate>;
+  const presets={game:'game_pilot',exports:'game_exports',read:'conflux_checks',test:'conflux_regression',schedule:'conflux_scheduling',develop:'conflux_development',runtime:'conflux_runtime'} as const satisfies Record<string,LocalTemplate>;
   type Template=keyof typeof presets;
   let choice=$state<Template>('game');
   let showJSON=$state(false);
@@ -307,12 +307,18 @@
           <div class="segmented stretch" role="group" aria-label="Conflux project">
             <button type="button" disabled={ws.working} class:selected={choice==='read'} aria-pressed={choice==='read'} onclick={()=>loadSpec('read')}>Read-only checks</button>
             <button type="button" disabled={ws.working} class:selected={choice==='test'} aria-pressed={choice==='test'} onclick={()=>loadSpec('test')}>Propose a test</button>
+            <button type="button" disabled={ws.working} class:selected={choice==='develop'} aria-pressed={choice==='develop'} onclick={()=>loadSpec('develop')}>Develop Conflux</button>
+            <button type="button" disabled={ws.working} class:selected={choice==='runtime'} aria-pressed={choice==='runtime'} onclick={()=>loadSpec('runtime')}>Develop runtime</button>
             <button type="button" disabled={ws.working} class:selected={choice==='schedule'} aria-pressed={choice==='schedule'} onclick={()=>loadSpec('schedule')}>Improve scheduling</button>
           </div>
           <div class="hint"><ShieldCheck size={17}/><div>
             <strong>{template.repos[0].remote}</strong>
             {#if choice==='read'}
               <p>Run the committed Rust tests against three protected files. No edits are allowed.</p>
+            {:else if choice==='develop'}
+              <p>Give the team work on scheduling, search, editing context, avatars and tests. A private guest runs five Rust suites together. Prepare Rust dependencies once, then set up Continuous work in Projects.</p>
+            {:else if choice==='runtime'}
+              <p>Include planning, agent coordination, work allocation and workforce coverage. This larger environment tests 14 Rust crates in a private guest. Each guest needs at least 3 GiB of memory, 6 GiB of disk and the OpenSSL development tools. Prepare dependencies once in Projects.</p>
             {:else if choice==='schedule'}
               <p>Propose changes to priority, project focus and scheduler tests. The private guest checks the core and scheduler crates together using the pinned lockfile. Prepare offline Rust dependencies before validation.</p>
             {:else}

@@ -5,6 +5,7 @@ use super::*;
 pub struct Readings {
     pub prompt: Prompt,
     sources: Sources,
+    grant: Option<Id>,
 }
 
 enum Sources {
@@ -38,6 +39,10 @@ struct CodeReading {
     evidence: String,
     source_line: usize,
     verdict: Verdict,
+    #[serde(default)]
+    follow_up: String,
+    #[serde(default)]
+    verification: String,
 }
 
 fn normalized(s: &str) -> String {
@@ -52,7 +57,27 @@ impl Readings {
         Self {
             prompt,
             sources: Sources::Document(passages),
+            grant: None,
         }
+    }
+
+    pub fn with_suggestions(mut self, grant: Option<&str>) -> Self {
+        if let Some(grant) = grant
+            && matches!(self.sources, Sources::Code { .. })
+        {
+            let schema = self
+                .prompt
+                .schema
+                .as_mut()
+                .expect("a code review has a schema");
+            let mut fields = schema["properties"].clone();
+            fields["follow_up"] = json!({"type":"string","maxLength":256});
+            fields["verification"] = json!({"type":"string","maxLength":512});
+            *schema = object(fields);
+            self.prompt.system.push_str(" If the change is fully correct and you see a separate, worthwhile routine improvement in scope, supply one short follow_up and a specific verification criterion. Otherwise leave both strings empty. A required fix must be a rejection, never an optional follow-up. Never propose more work just to fill these fields.");
+            self.grant = Some(grant.into());
+        }
+        self
     }
 
     pub fn decode(&self, reply: &str) -> Result<(Assessment, String)> {
@@ -63,6 +88,7 @@ impl Readings {
                     Assessment {
                         approve: r.approve,
                         blocking: r.blocking,
+                        suggestion: None,
                         evidence: r.evidence,
                     },
                     r.passage,
@@ -71,6 +97,22 @@ impl Readings {
             }
             Sources::Code { excerpts, outputs } => {
                 let r: CodeReading = serde_json::from_str(reply)?;
+                let suggestion = if matches!(r.verdict, Verdict::Approve)
+                    && !(r.follow_up.trim().is_empty() && r.verification.trim().is_empty())
+                {
+                    let idea = Suggestion {
+                        grant: self
+                            .grant
+                            .clone()
+                            .context("follow-ups were not requested")?,
+                        title: r.follow_up.trim().to_owned(),
+                        verification: r.verification.trim().to_owned(),
+                    };
+                    idea.check()?;
+                    Some(idea)
+                } else {
+                    None
+                };
                 let explanation = normalized(&r.evidence);
                 ensure!(
                     (48..=1100).contains(&r.evidence.trim().chars().count())
@@ -83,6 +125,7 @@ impl Readings {
                     Assessment {
                         approve: matches!(r.verdict, Verdict::Approve),
                         blocking: matches!(r.verdict, Verdict::Reject),
+                        suggestion,
                         evidence: r.evidence,
                     },
                     r.source_line,
@@ -182,6 +225,7 @@ pub fn review_code(data: &Value, max_tokens: u32) -> Result<Readings> {
     Ok(Readings {
         prompt,
         sources: Sources::Code { excerpts, outputs },
+        grant: None,
     })
 }
 
@@ -192,6 +236,32 @@ mod tests {
         "Both test cases were checked and the total time was below the stated limit.";
     const OBSERVATION: &str =
         "Subtracting one from an empty list now returns zero because the operation saturates.";
+
+    #[test]
+    fn optional_work_requires_an_approval_and_a_separate_check() -> Result<()> {
+        let data = json!({"change":"+cap.saturating_sub(n)","reproduction":[{"passed":true,"output":RESULT}]});
+        let grant = digest("intake");
+        let reading = review_code(&data, 512)?.with_suggestions(Some(&grant));
+        let mut vote = json!({"verdict":"approve","source_line":1,"evidence":OBSERVATION,
+            "follow_up":"Improve the seat count tooltip","verification":"Check zero remaining seats and one remaining seat."});
+        assert!(review_code(&data, 512)?.decode(&vote.to_string()).is_err());
+        let (approved, _) = reading.decode(&vote.to_string())?;
+        assert!(
+            approved.approve && !approved.blocking && approved.suggestion.unwrap().grant == grant
+        );
+        vote["verdict"] = json!("reject");
+        let (blocked, _) = reading.decode(&vote.to_string())?;
+        assert!(blocked.blocking && !blocked.approve && blocked.suggestion.is_none());
+        vote["verdict"] = json!("incomplete");
+        let (hold, _) = reading.decode(&vote.to_string())?;
+        assert!(!hold.approve && hold.suggestion.is_none());
+        vote["verdict"] = json!("approve");
+        vote["verification"] = json!("");
+        assert!(reading.decode(&vote.to_string()).is_err());
+        vote["follow_up"] = json!("");
+        assert!(reading.decode(&vote.to_string())?.0.suggestion.is_none());
+        Ok(())
+    }
 
     #[test]
     fn code_receipts_only_quote_actual_edits() -> Result<()> {

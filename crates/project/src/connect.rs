@@ -9,6 +9,8 @@ pub enum Preset {
     ConfluxChecks,
     ConfluxRegression,
     ConfluxScheduling,
+    ConfluxDevelopment,
+    ConfluxRuntime,
     GameExports,
     GamePilot,
 }
@@ -71,6 +73,8 @@ impl Preset {
         let spec: ProjectSpec = match self {
             Self::ConfluxChecks => conflux_template(false)?,
             Self::ConfluxRegression => conflux_template(true)?,
+            Self::ConfluxDevelopment => crate::self_project::development()?,
+            Self::ConfluxRuntime => crate::self_project::runtime()?,
             Self::ConfluxScheduling => {
                 let mut spec: ProjectSpec =
                     serde_json::from_str(include_str!("../../../examples/conflux-scheduler.json"))?;
@@ -273,7 +277,10 @@ impl CheckoutRequest {
                 );
             }
         }
-        if matches!(self.preset, Preset::ConfluxScheduling) {
+        if matches!(
+            self.preset,
+            Preset::ConfluxScheduling | Preset::ConfluxDevelopment | Preset::ConfluxRuntime
+        ) {
             ensure!(
                 tree.files
                     .contains_key("conflux/crates/scheduler/src/priority.rs"),

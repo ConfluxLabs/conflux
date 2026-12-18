@@ -80,6 +80,10 @@ def compiler_file(package, arch, rel):
             return rel
         if rel in ("lib/libatomic.a", "lib/libgomp.a", "lib/libitm.a"):
             return rel
+    if package == "openssl-dev" and rel.startswith("include/openssl/") and rel.endswith(".h"):
+        return "openssl/"+rel
+    if package == "openssl-libs-static" and rel in ("lib/libcrypto.a", "lib/libssl.a"):
+        return "openssl/"+rel
     if package == "musl-dev":
         if rel.startswith("include/") or (rel.startswith("lib/") and rel.endswith((".a", ".o"))):
             return rel
@@ -117,6 +121,9 @@ def alpine(root, pkg, path, arch):
             native=compiler_file(pkg["name"],arch,rel)
             if native:
                 rel=native
+            elif pkg["name"] in ("openssl-dev", "openssl-libs-static"):
+                # Only headers and static libraries in the private prefix.
+                continue
             elif pkg["name"]=="musl-dev" and rel=="lib/libc.so":
                 continue
             elif rel.startswith("bin/"):
@@ -180,6 +187,10 @@ def prepare(args):
         if args.arch=="x86_64":
             target=args.arch+"-unknown-linux-gnu"
             data["rust"]=json.loads(game_tools.LOCK.read_text())[args.arch]["rust"]
+    for needed in ("lib/libcrypto.a", "lib/libssl.a", "include/openssl/opensslv.h",
+                   "include/openssl/configuration.h"):
+        require((args.root/"openssl"/needed).is_file(), "Missing OpenSSL development file "+needed)
+    entries["openssl-static"]="3.5"
     for name,entry in data["rust"].items():
         cache=args.cache/"graphics"/args.arch if target.endswith("-gnu") else args.cache
         path=get(cache,entry["url"],entry["sha256"],192*1024*1024,args.offline)

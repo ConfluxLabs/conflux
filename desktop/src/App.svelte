@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PublicationBadge from './PublicationBadge.svelte';
   import {onMount} from 'svelte';
   import {
     LayoutDashboard, FolderKanban, UsersRound, Columns3, MessagesSquare, ShieldCheck, ChartNoAxesCombined,
@@ -16,7 +17,6 @@
   import Machine from './Machine.svelte';
   import Installation from './Installation.svelte';
   import Modal from './Modal.svelte';
-  import Badge from './Badge.svelte';
   import NodeUpgrade from './NodeUpgrade.svelte';
 
   const ws=new Workspace();
@@ -109,7 +109,7 @@
           {#if data.installation && !(ws.modal?.kind==='guide'&&data.installation.kind==='guest') && ws.modal?.kind!=='setup'&&ws.modal?.kind!=='cargo'&&ws.modal?.kind!=='ollama'&&ws.modal?.kind!=='share'}<Installation {ws}/>{/if}
           <div class="heading">
             <div class="title-group"><h1>{ws.page}</h1>
-              {#if ws.page==='Organization'&&view}<Badge value={view.spec.publish&&data.policy?.allow_publish?'enabled':'draft'} text={view.spec.publish&&data.policy?.allow_publish?'Publication authorized':'Proposals only'}/>{/if}
+              {#if ws.page==='Organization'&&view}<PublicationBadge publication={data.publication}/>{/if}
             </div>
             <div class="row">
               {#if ws.page==='Projects'}

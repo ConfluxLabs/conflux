@@ -79,6 +79,30 @@ pub enum Control {
         focus: Option<Id>,
     },
     CheckRelease {},
+    InspectIntake {
+        project: Id,
+        request: IntakeRequest,
+    },
+    EnableIntake {
+        project: Id,
+        request: IntakeRequest,
+        approval: Id,
+    },
+    DisableIntake {
+        project: Id,
+        revision: Id,
+    },
+    CheckIntake {
+        project: Id,
+    },
+    IntakeStatus {
+        project: Id,
+    },
+    DismissIntake {
+        project: Id,
+        objective: Id,
+        revision: u32,
+    },
     Doctor {
         #[serde(default)]
         verify: bool,
@@ -711,6 +735,26 @@ impl Runtime {
                 return self.dashboard_focused(project.as_deref(), focus.as_deref());
             }
             CheckRelease {} => return check_release().await,
+            InspectIntake { project, request } => {
+                return self.configure_intake(&project, request, None).await;
+            }
+            EnableIntake {
+                project,
+                request,
+                approval,
+            } => {
+                return self
+                    .configure_intake(&project, request, Some(approval))
+                    .await;
+            }
+            DisableIntake { project, revision } => return self.disable_intake(&project, revision),
+            CheckIntake { project } => return self.check_intake(&project).await,
+            IntakeStatus { project } => return self.intake_status(&self.access(&project)?),
+            DismissIntake {
+                project,
+                objective,
+                revision,
+            } => return self.dismiss_intake(&project, objective, revision),
             Doctor { verify } => {
                 let s = self.settings();
                 let configured = if s.relocation()?.is_some() {

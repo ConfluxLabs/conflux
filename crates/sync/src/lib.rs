@@ -31,6 +31,8 @@ use tokio::{
     time::timeout,
 };
 
+mod activity;
+pub use activity::{ActivityHint, WorkNotice};
 mod discovery;
 mod exchange;
 mod inventory;
@@ -73,6 +75,8 @@ enum Answer {
         contacts: Vec<Card>,
         #[serde(default)]
         supports_wake: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        activity: Vec<ActivityHint>,
     },
     Acknowledged,
     EventPage(Vec<Id>),
@@ -92,6 +96,8 @@ pub struct Progress {
     /// Recovered a stalled or superseded control exchange before any artifact transfer.
     #[serde(default)]
     pub reconnected: bool,
+    #[serde(skip)]
+    pub activity: Vec<ActivityHint>,
     pub events: usize,
     pub objects: usize,
     pub bytes: u64,
@@ -135,16 +141,38 @@ fn contact_key(project: &str) -> Id {
     format!("contacts/{project}")
 }
 
+/// Hints are scoped to known local projects. Coalesce bursts, including
+/// those raised before the next poll, without scanning unrelated histories.
+#[derive(Default)]
+struct ProjectWake {
+    pending: std::sync::Mutex<BTreeSet<Id>>,
+    ready: Notify,
+}
+impl ProjectWake {
+    fn signal(&self, project: &str) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.insert(project.into()) && pending.len() == 1 {
+            self.ready.notify_one();
+        }
+    }
+    async fn drain(&self) -> Vec<Id> {
+        self.ready.notified().await;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *pending).into_iter().collect()
+    }
+}
+
 #[derive(Clone)]
 struct Server {
     db: Store,
-    wake: Arc<Notify>,
+    wake: Arc<ProjectWake>,
     lookup: MemoryLookup,
     slots: Arc<Semaphore>,
     relay: Option<RelayUrl>,
     loopback: Option<std::net::SocketAddr>,
     custom_network: bool,
     peer_lock: Arc<std::sync::Mutex<()>>,
+    activity: activity::Activity,
 }
 impl fmt::Debug for Server {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -170,7 +198,7 @@ impl Server {
             self.lookup.add_endpoint_info(a.addr.clone());
             addresses.insert(peer, a.addr.clone());
             self.db.set_local(&key, &addresses)?;
-            self.wake.notify_one();
+            self.wake.signal(&a.project);
         }
         Ok(())
     }
@@ -215,6 +243,7 @@ impl Server {
                             summary,
                             contacts,
                             supports_wake: true,
+                            activity: self.activity.snapshot(p),
                         }
                     }
                     // A concurrent invitation can advance the policy while a
@@ -224,7 +253,7 @@ impl Server {
                         Answer::Refresh
                     }
                     Query::Wake => {
-                        self.wake.notify_one();
+                        self.wake.signal(p);
                         Answer::Acknowledged
                     }
                     Query::Page { index, objects } => snapshot()?.answer(index, objects)?,
@@ -261,6 +290,7 @@ impl Server {
                     summary: Summary::default(),
                     contacts: vec![],
                     supports_wake: false,
+                    activity: vec![],
                 }
             } else {
                 Answer::Denied
@@ -424,9 +454,10 @@ impl Peer {
             custom_network: loopback_only || relay.is_some() || port != 0,
             loopback,
             relay,
-            wake: Arc::new(Notify::new()),
+            wake: Arc::default(),
             slots: Arc::new(Semaphore::new(8)),
             peer_lock: Arc::new(std::sync::Mutex::new(())),
+            activity: Default::default(),
         };
         let router = Router::builder(endpoint)
             .accept(ALPN, server.clone())
@@ -479,8 +510,8 @@ impl Peer {
             })
             .collect())
     }
-    pub async fn notified(&self) {
-        self.server.wake.notified().await
+    pub async fn notified(&self) -> Vec<Id> {
+        self.server.wake.drain().await
     }
     pub async fn subscribe(&self, p: &str) -> Result<()> {
         let ch = self.server.db.charter(p)?;
@@ -510,13 +541,14 @@ impl Peer {
         ));
         let (tx, mut rx) = self.gossip.subscribe(topic, peer_ids).await?.split();
         let wake = self.server.wake.clone();
+        let project = p.to_owned();
         let task = tokio::spawn(async move {
             while let Some(Ok(hint)) = rx.next().await {
                 // A new neighbor or dropped notification can both mean
                 // signed records predate this connection. Fetch an inventory.
                 match hint {
-                    Hint::NeighborUp(_) | Hint::Lagged => wake.notify_one(),
-                    Hint::Received(m) if m.content.len() == 32 => wake.notify_one(),
+                    Hint::NeighborUp(_) | Hint::Lagged => wake.signal(&project),
+                    Hint::Received(m) if m.content.len() == 32 => wake.signal(&project),
                     _ => {}
                 }
             }
@@ -631,4 +663,22 @@ impl Peer {
         self.router.shutdown().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn notifications_are_scoped_and_coalesced_until_read() {
+    let wake = ProjectWake::default();
+    for _ in 0..500 {
+        wake.signal("alpha");
+        wake.signal("beta");
+    }
+    assert_eq!(wake.drain().await, ["alpha", "beta"]);
+    assert!(
+        timeout(Duration::from_millis(25), wake.drain())
+            .await
+            .is_err()
+    );
+    wake.signal("beta");
+    assert_eq!(wake.drain().await, ["beta"]);
 }

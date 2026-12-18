@@ -78,13 +78,14 @@ pub(crate) fn binding_hold(
     }
 }
 
-pub(crate) fn review_full(running: &Map<Job>, candidate: &str) -> bool {
+pub(crate) fn review_full(running: &Map<Job>, candidate: &str, remaining: usize) -> bool {
+    let limit = remaining.min(2);
     running
         .values()
         .filter(|j| matches!(&j.op, Operation::Review {candidate: id} if id == candidate))
-        .take(2)
+        .take(limit)
         .count()
-        >= 2
+        >= limit
 }
 
 pub(crate) fn job_load(
@@ -122,7 +123,12 @@ impl Job {
     pub(crate) fn binding_id(&self) -> Option<&str> {
         self.provider.as_ref().map(|p| p.binding().id.as_str())
     }
-    fn conflicts(&self, running: &Map<Job>, rules: &conflux_inference::Contribution) -> bool {
+    fn conflicts(
+        &self,
+        running: &Map<Job>,
+        rules: &conflux_inference::Contribution,
+        reviews: &Map<usize>,
+    ) -> bool {
         if self
             .provider
             .as_ref()
@@ -140,7 +146,11 @@ impl Job {
             return true;
         }
         if let Operation::Review { candidate } = &self.op {
-            return review_full(running, candidate);
+            return review_full(
+                running,
+                candidate,
+                reviews.get(candidate).copied().unwrap_or(0),
+            );
         }
         false
     }
@@ -156,7 +166,12 @@ impl Job {
         self.task.as_deref().context("missing task")
     }
     pub(crate) fn label(&self) -> &'static str {
-        match self.op {
+        self.op.label()
+    }
+}
+impl Operation {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
             Operation::Baseline => "Testing pinned inputs",
             Operation::Benchmark { review: false } => "Benchmarking local model",
             Operation::Benchmark { review: true } => "Testing review accuracy",
@@ -380,7 +395,7 @@ impl Runtime {
                             } => v
                                 .objectives
                                 .get(objective)
-                                .is_none_or(|o| o.planned || o.revision != *revision),
+                                .is_none_or(|o| !v.needs_plan(o) || o.revision != *revision),
                             Operation::Review { candidate } => v
                                 .candidates
                                 .get(candidate)
@@ -444,6 +459,7 @@ impl Runtime {
         // projects take longer to read. Recheck grants and capacity at use.
         let ranked_at = now();
         let mut choices = vec![];
+        let mut reviews = Map::new();
         let mut coverage = focus::Coverage::default();
         let guest_ready = settings
             .vm
@@ -463,6 +479,7 @@ impl Runtime {
                 continue;
             };
             coverage.observe(&v, &active, ranked_at);
+            let peers = coordination::Peers::read(&self.state.lock().links, &v, policy);
             let spec = digest(&v.spec);
             let task_rank = |task: &Task, step| {
                 DispatchRank::work(&v.objectives[&task.objective], ranked_at, step)
@@ -478,6 +495,13 @@ impl Runtime {
                 let key = format!("{p}/{tag}");
                 if delayed.contains_key(&key) || active.contains_key(&key) {
                     return;
+                }
+                let remaining = peers.available(&v, policy, &spec, &op);
+                if remaining == 0 {
+                    return;
+                }
+                if let Operation::Review { candidate } = &op {
+                    reviews.insert(candidate.clone(), remaining);
                 }
                 let agent = provider.map(|b| identity(&node, b.binding()));
                 let job = Job {
@@ -620,9 +644,15 @@ impl Runtime {
             for o in v
                 .objectives
                 .values()
-                .filter(|o| !o.planned && v.goal_problem(o).is_none())
+                .filter(|o| v.needs_plan(o) && v.goal_problem(o).is_none())
             {
-                let simple = prompts::prefer_splitter(&o.title, &v.spec);
+                let simple = if let Some(title) = v.issue_title(o) {
+                    // Logs and reproduction steps are evidence, not a list
+                    // of independent tasks for the inexpensive splitter.
+                    o.title == title && prompts::prefer_splitter(title, &v.spec)
+                } else {
+                    prompts::prefer_splitter(&o.title, &v.spec)
+                };
                 for (id, b) in &pool {
                     let binding = b.binding();
                     let roles = &v.agents[id].capabilities;
@@ -756,7 +786,7 @@ impl Runtime {
                 disk_mib: disk,
             };
             choices.retain(|(_, j)| {
-                !j.conflicts(&active, &settings.contribution)
+                !j.conflicts(&active, &settings.contribution, &reviews)
                     && reservations.fits(&j.key, available, j.load(vm_limit))
             });
             let Some(pick) = focus.select(&node, ranked_at, &coverage, &choices) else {
@@ -787,7 +817,7 @@ impl Runtime {
                 .installation
                 .as_ref()
                 .is_some_and(|i| i.kind == "cargo" && i.project == job.project)
-                || job.conflicts(&inner.jobs, &inner.settings.contribution)
+                || job.conflicts(&inner.jobs, &inner.settings.contribution, &reviews)
                 || job
                     .blocked(&inner.settings.contribution, &inner.health, now())
                     .is_some()

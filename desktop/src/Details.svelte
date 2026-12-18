@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WorkSource from './WorkSource.svelte';
   import { untrack, onMount } from 'svelte';
   import { request, short, number, elapsed, resumeLabel, type Note } from './client';
   import { Download, FileText, ChevronRight, Copy, MessageCircle, LifeBuoy, ShieldCheck, CheckCircle2, CircleAlert, LoaderCircle } from '@lucide/svelte';
@@ -160,6 +161,7 @@
     <div class="row"><Badge value={resumeLabel(d,id)?'ready':d.states[id]} text={resumeLabel(d,id)}/><Badge value={task.work.risk}/><span class="space"></span><button class="text-btn" onclick={()=>ws.copy(id)}>Copy task ID<Copy size={13}/></button></div>
     <h3>{task.work.title}</h3>
     {#if task.revision===view?.objectives[task.objective]?.revision}
+      <WorkSource {ws} objective={task.objective} report/>
       <GoalProgress {ws} objective={task.objective}/>
     {/if}
     {#if resume}
@@ -176,11 +178,20 @@
       </button>
     {/if}
     <div class="tags"><code>{task.work.domain}</code><code>Difficulty {task.work.needs.difficulty}/5</code><code>{task.work.needs.seconds}s</code><code>{number(task.work.needs.tokens)} tokens</code></div>
+    {#each d.peer_work?.filter(step=>step.task===id)??[] as step}
+      <small>{step.agent?ws.name(step.agent)+' · ':''}{step.label} on {ws.device(step.node)} · reported by peer</small>
+    {/each}
     {#if d.states[id]==='validation'&&d.preferred_candidates?.[id]}
       {@render validationStatus(d.preferred_candidates[id])}
     {:else if d.waiting[id]}
       <div class="hint amber"><CircleAlert size={16}/><div><strong>Waiting on this node</strong>
         {#each d.waiting[id] as reason}<small>{reason}</small>{/each}
+        {#if ws.execute&&task.work.needs.seconds>d.resource_limits.guest.seconds}
+          <small>This task needs {task.work.needs.seconds} seconds. This computer allows {d.resource_limits.guest.seconds} seconds per guest. An eligible peer can pick it up.</small>
+          <button class="small-btn" onclick={()=>ws.open('settings','guest')}>Review guest limits</button>
+        {:else if ws.execute&&task.work.needs.tokens>d.resource_limits.max_tokens}
+          <button class="small-btn" onclick={()=>ws.open('settings')}>Review token limits</button>
+        {/if}
       </div></div>
     {/if}
     <div><h4>Acceptance criteria</h4>{#each task.work.criteria as item}<p class="criterion"><CheckCircle2 size={14}/>{item}</p>{/each}</div>
@@ -335,6 +346,15 @@
             text={vote.blocking?'Blocking':vote.approve?undefined:'No approval'}/></div>
           {#if voter}<small class="muted" title={vote.reviewer}>{voter.model} · {ws.device(voter.node)}</small>{/if}
           <p class="prose">{vote.evidence}</p>
+          {#if vote.suggestion}
+            {@const linked=Object.entries(view?.origins??{}).find(([,s])=>s.kind==='review'&&s.candidate===candidate?.id&&s.reviewer===vote.reviewer)}
+            <div class="hint">
+              <strong>{linked?'Queued follow-up':'Optional suggestion'}</strong>
+              <p>{vote.suggestion.title}</p>
+              <small>{vote.suggestion.verification}</small>
+              {#if linked}<button class="text-btn" onclick={()=>ws.navigate('Task board')}>View task board<ChevronRight size={14}/></button>{/if}
+            </div>
+          {/if}
           {#if sample}
             <details>
               <summary class:amber={sample.false_approvals>0}>Latest local test · {sample.false_approvals} false {sample.false_approvals===1?'approval':'approvals'} in {sample.unsafe_cases} flawed samples</summary>

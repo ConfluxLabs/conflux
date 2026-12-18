@@ -1,9 +1,11 @@
 <script lang="ts">
+  import PublicationBadge from './PublicationBadge.svelte';
   import GuestCommand from './GuestCommand.svelte';
   import type { Desk } from './workspace.svelte';
   import { short, size, ratio, elapsed } from './client';
   import {FolderGit2, ArrowUpRight, GitBranch, FileCheck2, Box, UsersRound, PencilLine, Copy, Share2, Plus, FileText, KeyRound} from '@lucide/svelte';
   import Badge from './Badge.svelte';
+  import ContinuousWork from './ContinuousWork.svelte';
   import Publication from './Publication.svelte';
   import GuestGaps from './GuestGaps.svelte';
   let {ws}:Desk=$props();
@@ -70,7 +72,7 @@
         <button class="text-btn" onclick={()=>ws.copy(ws.project)}><Copy size={14}/>Project ID · {short(ws.project)}</button>
       </section>
       <section class="panel">
-        <div class="panel-title"><h2>Repositories</h2><Badge value={spec.publish&&d.policy?.allow_publish?'enabled':'draft'} text={spec.publish&&d.policy?.allow_publish?'Publication authorized':'Proposals only'}/></div>
+        <div class="panel-title"><h2>Repositories</h2><PublicationBadge publication={d.publication}/></div>
         {#each spec.repos as repo}
           <article class="repo">
             <div class="row"><GitBranch size={17} class="lilac"/><strong>{repo.remote}</strong><button class="text-btn" title={repo.revision} onclick={()=>ws.copy(repo.revision)}>{repo.branch} · {short(repo.revision)}<Copy size={12}/></button></div>
@@ -97,6 +99,11 @@
           {#if !d.example}<Publication {ws}/>{/if}
         {/if}
       </section>
+      {#if !d.example && d.intake && spec.checks.length && spec.repos.some(r=>r.writable.length)}
+        {#key [ws.project,d.spec_hash,d.intake.revision].join('/')}
+          <ContinuousWork {ws}/>
+        {/key}
+      {/if}
       <section class="panel">
         <div class="panel-title"><h2>Required checks</h2><FileCheck2 size={17} class="muted"/></div>
         {#each spec.checks as c}

@@ -3,6 +3,8 @@
 mod domain;
 mod goals;
 pub use goals::*;
+mod intake;
+pub use intake::*;
 mod licenses;
 mod projection;
 pub use domain::*;

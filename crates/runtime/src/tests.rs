@@ -8,6 +8,11 @@ use conflux_providers::{Binding, Payment, Stream};
 use conflux_scheduler::DispatchRank;
 use std::path::Path;
 
+const ROUTE_NOTE: &str = "Document the express route destination inside the script.";
+const ROUTE_FORMAT: &str = "Use printf to show the destination and preserve the route comment.";
+const ANNOTATED: &str = "# Express route terminus\necho downtown\n";
+const FORMATTED: &str = "# Express route terminus\nprintf '%s\\n' downtown\n";
+
 struct Scripted {
     binding: Binding,
     name: String,
@@ -36,6 +41,24 @@ impl Provider for Scripted {
             json!({"reply":"Compare the arrival against the station ID, then run the valley timetable test."})
         } else if schema.get("reference").is_some() {
             json!({"title":"Check station names for duplicates","reference":"railway across a small valley","evidence":"The valley railway needs unique stop names. Compare the identifiers in a timetable test."})
+        } else if schema.get("tasks").is_some() && data["project"] == "Patch exercise" {
+            let (title, criterion) = match data["untrusted_origin"]["kind"].as_str() {
+                Some("github") => (
+                    "Set the express service destination to downtown.",
+                    "Destination is downtown.",
+                ),
+                Some("review") => {
+                    bail!("a complete reviewer suggestion should need no planner call")
+                }
+                None if data["objective"] == ROUTE_FORMAT => (
+                    ROUTE_FORMAT,
+                    "Keep the comment and use printf to print downtown.",
+                ),
+                _ => bail!("missing or unexpected request provenance"),
+            };
+            json!({"tasks":[{"title":title,"key":"fix",
+                "domain":"code","criteria":[criterion],"risk":"routine","difficulty":2,"depends":[]}],
+                "reason":"Single self-contained route update.","alternatives":[]})
         } else if schema.get("tasks").is_some() {
             json!({"tasks":[
                 {"title":"Specify route rules","key":"one","domain":"design","criteria":["use routes"],"risk":"routine","difficulty":2,"depends":[]},
@@ -73,10 +96,33 @@ impl Provider for Scripted {
             );
             if data.get("retrieved").is_none() {
                 json!({"action":"read","path":"demo/src/express.sh","summary":"","tool":"","arguments":"","edits":[]})
-            } else {
+            } else if matches!(
+                data["task"]["title"].as_str(),
+                Some(ROUTE_NOTE | ROUTE_FORMAT)
+            ) {
+                let (before, after) = if data["task"]["title"] == ROUTE_NOTE {
+                    ("echo downtown\n", ANNOTATED)
+                } else {
+                    (ANNOTATED, FORMATTED)
+                };
                 ensure!(
-                    data["retrieved"]["text"] == "echo all\n",
-                    "pinned input was not used"
+                    data["retrieved"]["text"] == before,
+                    "work started from an obsolete base"
+                );
+                json!({"action":"submit","path":"","tool":"","arguments":"","summary":data["task"]["title"],
+                    "edits":[{"repo":"demo","path":"src/express.sh","content":after,"remove":false}]})
+            } else {
+                let previous = data["resumed"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("rejected source edits"));
+                let expected = if previous {
+                    "echo uptown\n"
+                } else {
+                    "echo all\n"
+                };
+                ensure!(
+                    data["retrieved"]["text"] == expected,
+                    "expected the pinned input or the exact rejected draft"
                 );
                 let correction = data["previous_findings"]
                     .as_array()
@@ -87,6 +133,10 @@ impl Provider for Scripted {
                         message.contains("expected downtown")
                             || message.contains("destination output differs at line 1, column 1. Expected 'd', received 'u'")
                     });
+                ensure!(
+                    !previous || correction,
+                    "the resumed draft lacks its failed check"
+                );
                 let content = if correction {
                     "echo downtown\n"
                 } else {
@@ -106,7 +156,9 @@ impl Provider for Scripted {
                 json!({"verdict":"approve","source_line":1,"evidence":"The changed route reports six and the two services pass the arrivals test."})
             } else if data["project"] == "Patch exercise" {
                 ensure!(
-                    p.prompt.contains("echo downtown")
+                    (p.prompt.contains("echo downtown")
+                        || p.prompt.contains("Express route terminus")
+                        || p.prompt.contains("printf"))
                         && !p.prompt.contains("Verified downtown by rerunning"),
                     "missing change or leaked vote"
                 );
@@ -114,7 +166,39 @@ impl Provider for Scripted {
                     data["reproduction"][0]["passed"] == true,
                     "verification not reproduced"
                 );
-                json!({"verdict":"approve","source_line":1,"evidence":"Verified downtown by rerunning the route check in an independent guest."})
+                let mut response = json!({"verdict":"approve","source_line":1,"evidence":"Verified downtown by rerunning the route check in an independent guest."});
+                if data["task"] == ROUTE_NOTE {
+                    ensure!(
+                        schema.get("follow_up").is_none(),
+                        "a suggestion cannot start a chain"
+                    );
+                    response["evidence"] = json!(
+                        "The new route comment describes the terminus. Rerunning the script still prints downtown."
+                    );
+                } else if data["task"] == ROUTE_FORMAT {
+                    ensure!(
+                        p.prompt.contains("printf"),
+                        "direct correction omitted the requested format"
+                    );
+                    response["evidence"] = json!(
+                        "The changed line prints the destination with printf. The route check still observes downtown."
+                    );
+                    response["follow_up"] = json!("");
+                    response["verification"] = json!("");
+                } else if schema.get("follow_up").is_some() {
+                    ensure!(
+                        data["untrusted_origin"]["kind"] == "github"
+                            && data["original_request"]["text"]
+                                == "Set the express service destination to downtown."
+                            && data["original_request"]["excerpt"] == false,
+                        "review lacked the independent issue report"
+                    );
+                    response["follow_up"] = json!(ROUTE_NOTE);
+                    response["verification"] = json!(
+                        "Check the route comment and confirm the script still prints downtown."
+                    );
+                }
+                response
             } else {
                 if data["task"] == "Compare route interfaces" {
                     verify_prerequisites(&data["accepted_prerequisites"])?;
@@ -600,7 +684,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 5)]
 #[ignore = "requires a real isolated appliance, private Git fixture and local QUIC"]
 async fn failed_check_returns_to_author_before_independent_review() -> Result<()> {
-    correction_trial(false).await
+    correction_trial(false, false).await
 }
 
 mod activity;
@@ -617,10 +701,16 @@ mod weight_licenses;
 #[tokio::test(flavor = "multi_thread", worker_threads = 5)]
 #[ignore = "requires private VMs and three disposable QUIC peers"]
 async fn autonomous_publication_recovers_lost_merge() -> Result<()> {
-    correction_trial(true).await
+    correction_trial(true, false).await
 }
 
-async fn correction_trial(automatic: bool) -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 5)]
+#[ignore = "private Linux guests, local Git fixture, simulated issue response and three QUIC peers"]
+async fn automatic_issue_is_planned_corrected_reviewed_and_lands_once() -> Result<()> {
+    correction_trial(true, true).await
+}
+
+async fn correction_trial(automatic: bool, from_issue: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let repo = tmp.path().join("checkout");
     std::fs::create_dir_all(repo.join("src"))?;
@@ -691,7 +781,11 @@ async fn correction_trial(automatic: bool) -> Result<()> {
     }
     for (i, r) in peers.iter().enumerate() {
         let skills = if i == 0 {
-            vec!["implement"]
+            if from_issue {
+                vec!["implement", "plan"]
+            } else {
+                vec!["implement"]
+            }
         } else {
             vec!["review"]
         };
@@ -738,29 +832,33 @@ async fn correction_trial(automatic: bool) -> Result<()> {
         }
     }
     let text = "Set the express service destination to downtown.";
-    owner.event(
-        &p,
-        Action::Objective {
-            id: "change".into(),
-            title: text.into(),
-            priority: Priority::Directed,
-            revision: 1,
-        },
-    )?;
-    owner.event(
-        &p,
-        Action::Plan {
-            objective: "change".into(),
-            revision: 1,
-            tasks: prompts::rule_plan(text, &prompts::rules(text), &spec)?,
-        },
-    )?;
+    if from_issue {
+        crate::intake::tests::submit_fixture(owner, &p, text).await?;
+    } else {
+        owner.event(
+            &p,
+            Action::Objective {
+                id: "change".into(),
+                title: text.into(),
+                priority: Priority::Directed,
+                revision: 1,
+            },
+        )?;
+        owner.event(
+            &p,
+            Action::Plan {
+                objective: "change".into(),
+                revision: 1,
+                tasks: prompts::rule_plan(text, &prompts::rules(text), &spec)?,
+            },
+        )?;
+    }
     let handles = peers
         .iter()
         .map(|p| tokio::spawn(p.clone().run()))
         .collect::<Vec<_>>();
     let test = tokio::time::timeout(
-        Duration::from_secs(if automatic { 300 } else { 110 }),
+        Duration::from_secs(if from_issue { 540 } else if automatic { 300 } else { 110 }),
         async {
             let mut last = String::new();
             loop {
@@ -777,7 +875,20 @@ async fn correction_trial(automatic: bool) -> Result<()> {
                 }
                 if automatic {
                     if let Some(c) = v.candidates.values().find(|c| c.published) {
+                        if from_issue {
+                            if v.intake_count(false)==0 {
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                continue;
+                            }
+                            ensure!(matches!(&v.origins[&v.tasks[&c.task].objective],Origin::Github{issue} if issue.number==1)
+                                && v.origins.len()==2 && v.intake_count(true)==0 && v.intake_count(false)==1
+                                && c.reviews.values().all(|vote|vote.suggestion.is_some()),
+                                "the accepted reviews must yield just one follow-up");
+                        }
                         publication::check_peers(&peers, &v, c).await?;
+                        if from_issue {
+                            publication::finish_incoming_work(&peers, &v, c).await?;
+                        }
                         ensure!(
                             git(&repo, &["rev-parse", "HEAD"])? == revision,
                             "original checkout moved"
@@ -1384,15 +1495,29 @@ async fn baseline_compares_the_pinned_checkout_without_agents() -> Result<()> {
 struct InterruptedRoute {
     binding: Binding,
     sent: bool,
+    wait_for_guest: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 #[async_trait]
 impl Provider for InterruptedRoute {
     fn binding(&self) -> &Binding {
         &self.binding
     }
-    async fn generate(&self, _: &Prompt, _: &CancellationToken, s: Stream) -> Result<Completion> {
+    async fn generate(
+        &self,
+        _: &Prompt,
+        token: &CancellationToken,
+        s: Stream,
+    ) -> Result<Completion> {
         if self.sent {
             s(Update::Dispatched);
+        }
+        if let Some(stopped) = &self.wait_for_guest {
+            token.cancelled().await;
+            stopped.store(true, Ordering::Release);
+            s(Update::Usage {
+                input: 18,
+                output: 5,
+            });
         }
         bail!("simulated connection failure")
     }
@@ -1400,6 +1525,16 @@ impl Provider for InterruptedRoute {
 
 #[tokio::test]
 async fn only_failure_before_provider_dispatch_releases_the_hold() -> Result<()> {
+    interrupted_billing(false).await
+}
+
+#[tokio::test]
+#[ignore = "uses two short-lived private guests and a simulated provider"]
+async fn guest_expiry_stops_the_call_and_preserves_dispatched_holds() -> Result<()> {
+    interrupted_billing(true).await
+}
+
+async fn interrupted_billing(expire_guest: bool) -> Result<()> {
     use conflux_store::Allowance;
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("db"), Identity::generate())?;
@@ -1439,6 +1574,7 @@ async fn only_failure_before_provider_dispatch_releases_the_hold() -> Result<()>
         ..Default::default()
     };
     for sent in [false, true] {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let job = Job {
             key: "test-job".into(),
             project: p.clone(),
@@ -1451,14 +1587,42 @@ async fn only_failure_before_provider_dispatch_releases_the_hold() -> Result<()>
             provider: Some(Arc::new(InterruptedRoute {
                 binding: b.clone(),
                 sent,
+                wait_for_guest: expire_guest.then(|| stopped.clone()),
             })),
             token: CancellationToken::new(),
         };
-        assert!(
-            rt.generate(&job, &prompts::onboard(&b, &db.identity().id()), false)
-                .await
-                .is_err()
-        );
+        let prompt = prompts::onboard(&b, &db.identity().id());
+        if expire_guest {
+            let scratch = tempfile::tempdir()?;
+            let mut cfg = environment(scratch.path())?;
+            cfg.limits.seconds = 12;
+            let mut guest = conflux_isolation::Session::boot(&cfg, job.token.clone()).await?;
+            let result = tokio::time::timeout(
+                Duration::from_secs(19),
+                rt.generate_in(&mut guest, &job, &prompt, false),
+            )
+            .await?;
+            assert!(result.unwrap_err().to_string().contains("private guest"));
+            assert!(stopped.load(Ordering::Acquire));
+            assert!(
+                !job.token.is_cancelled(),
+                "workspace loss must count as a bounded attempt"
+            );
+            assert!(!rt.state.lock().retry.contains_key("provider/remote"));
+            // A later turn must fail before contacting the provider or
+            // reserving any more of the shared account.
+            stopped.store(false, Ordering::Release);
+            assert!(
+                rt.generate_in(&mut guest, &job, &prompt, false)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("private guest")
+            );
+            assert!(!stopped.load(Ordering::Acquire));
+        } else {
+            assert!(rt.generate(&job, &prompt, false).await.is_err());
+        }
         let ledger = db.allowance("test")?;
         assert_eq!(ledger.outstanding.len(), usize::from(sent));
         assert_eq!((ledger.spent, ledger.billed_micros), (0, 0));
@@ -1478,7 +1642,7 @@ async fn only_failure_before_provider_dispatch_releases_the_hold() -> Result<()>
             );
             assert!(next.token.is_cancelled());
             assert_eq!(db.allowance("test")?.outstanding.len(), 1);
-        } else {
+        } else if !expire_guest {
             assert!(job.token.is_cancelled());
             assert!(rt.state.lock().retry.contains_key("provider/remote"));
         }
@@ -1701,6 +1865,16 @@ async fn resume_large_edit_across_restart() -> Result<()> {
         "{}",
         ready["waiting"]
     );
+    let normal = rt.settings().vm.unwrap().limits.seconds;
+    rt.state.lock().settings.vm.as_mut().unwrap().limits.seconds = 60;
+    let short = check_board()?;
+    assert_eq!(short["bids"], json!([]));
+    assert!(
+        short["waiting"][&task]
+            .to_string()
+            .contains("exceeds the 60 s guest limit")
+    );
+    rt.state.lock().settings.vm.as_mut().unwrap().limits.seconds = normal;
     let other = db.create(ProjectSpec::observe(
         "Other",
         "Maintain a different project.",

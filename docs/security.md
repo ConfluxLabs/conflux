@@ -42,6 +42,13 @@ A computer’s [project focus and work mix](focus.md) govern allocation within e
 
 VM limits constrain the virtual machine. A CPU, GPU or thermal threshold is a dispatch and cancellation signal, not a hardware power controller. Unknown telemetry, especially accelerator utilization, limits the assurance available. VM I/O and host allocation can lag cancellation. Validate the timing on the actual machines. No hard real-time guarantee is implied.
 
+## Incoming work
+
+- The trusted publisher can opt into reading selected issues from a public GitHub repository. It pins the numeric repository ID and checks it again on each page. The reader uses anonymous requests and refuses redirects. GitHub receives the publisher’s network address and the repository and filter being queried.
+- A label can select a report written by anyone. Treat issue text and reviewer suggestions as untrusted requests. They do not grant a new tool, credential, path, provider, budget or publication permission. The report text is copied into signed project history and may be included in prompts to providers already allowed to work on that project. Closing or editing the original issue does not delete that copy.
+- A publisher can [dismiss an unaccepted request](continuous-work.md) or stop polling. A policy transfer or restore requires fresh local consent. The source limit bounds the number of active requests. Use the separate provider allowances to bound resource use.
+- Peers exchange short-lived scheduling hints with current project members over the authenticated connection. A hint can defer competing work but cannot approve a change, consume another device’s account or replace a signed record. Periodic reconciliation continues even if all notifications are lost.
+
 ## Review and integration
 
 A routine result needs two independent approvals and at least two-thirds of the bounded, frozen reviewer weights. Split votes require a third opinion. High-risk results require at least three unanimous reviewers from at least two model families and validation on a different node from every author. Reserved work additionally requires an owner permit. An owner permit alone cannot authorize provider spending, grant membership, release an artifact or bypass repository policy.

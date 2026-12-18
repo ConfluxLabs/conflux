@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PublicationBadge from './PublicationBadge.svelte';
   import HostLimits from './HostLimits.svelte';
   import {onMount} from 'svelte';
   import {ArrowUpRight, Check, ChevronRight, FileCheck2, Download, Copy, LoaderCircle, MonitorCheck, ShieldCheck, TriangleAlert} from '@lucide/svelte';
@@ -55,7 +56,7 @@
     if(!view?.spec.allowed_providers.includes('local'))return 'Select an authorized provider in Workforce.';
     return trusted?'Choose Local team for routine work with two independent reviewers, or divide roles between devices.':'Choose a worker role. Only trusted devices can independently review results.';
   });
-  let proposal=$derived(!view?.spec.publish||!d.policy?.allow_publish);
+  let proposal=$derived(!view?.spec.publish);
   let baseline=$derived(d.jobs.some(j=>j.key===ws.project+'/baseline'));
   let remote=$derived(!!view?.spec.architecture&&view.spec.architecture!==d.health.arch);
   let trusted=$derived(!!d.policy?.grants[d.device.id]?.trusted);
@@ -85,7 +86,7 @@
   </div>
   {#if !inspection}
     <div class="line"><h3>{view?.spec.name??'Your first project'}</h3>
-      {#if view}<Badge value={proposal?'draft':'enabled'} text={proposal?'Proposals only':'Publication authorized'}/>{/if}
+      {#if view}<PublicationBadge publication={d.publication}/>{/if}
     </div>
     <div class="steps">
       {#if !view}
@@ -121,8 +122,11 @@
         {:else}
           {@render step('Collaborate as a contributor','You can discuss work and inspect evidence. Ask an owner for an execution role to run agents here.',true,()=>ws.navigate('Communications'))}
         {/if}
+        {#if d.intake?.publisher&&!d.example&&view.spec.checks.length&&view.spec.repos.some(r=>r.writable.length)}
+          {@render step('Choose incoming work',d.intake.hold??(d.intake.active?'Review continuous work settings and open slots in Projects.':'Send requests directly, or choose public GitHub issues and optional follow-ups in Projects.'),!!d.intake.active&&!d.intake.hold,()=>ws.navigate('Projects'))}
+        {/if}
         {@render step('Define an outcome',ws.objectives.length?'Open the task board to check progress, dependencies and requests for guidance.':code?'Name the files involved, the change you want and the behavior that should pass.':'Describe the document and how a reader could tell it meets the objective.',!!ws.objectives.length,()=>ws.objectives.length?ws.navigate('Task board'):ws.open('objective'))}
-        {@render step('Inspect reviews and results',!code?'Read the draft and save approved text in Reviews.':d.example?'Inspect the approved patch, then save both example revisions as a Git bundle.':proposal?'Open the reviewed patch, commit it with your normal authorized workflow, then verify the commits in Reviews.':'Follow repository checks and publication receipts for approved changes.',!!ws.tasks.find(t=>t.accepted),()=>ws.navigate('Reviews'))}
+        {@render step('Inspect reviews and results',!code?'Read the draft and save approved text in Reviews.':d.example?'Inspect the approved patch, then save both example revisions as a Git bundle.':proposal?'Open the reviewed patch, commit it with your normal authorized workflow, then verify the commits in Reviews.':d.publication?.route?.detail??'Follow repository checks and publication receipts for approved changes.',!!ws.tasks.find(t=>t.accepted),()=>ws.navigate('Reviews'))}
       {/if}
     </div>
     {#if !view}

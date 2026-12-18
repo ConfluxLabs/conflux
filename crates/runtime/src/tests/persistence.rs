@@ -480,6 +480,7 @@ async fn final_measurement_is_rechecked_even_with_a_passing_signed_verdict() -> 
             blocking: false,
             visual: false,
             evidence: "Independent rerun.".into(),
+            suggestion: None,
             reruns: vec![],
         },
     );

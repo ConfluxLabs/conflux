@@ -153,12 +153,13 @@ def notices(src, data, arch=ARCH):
     # source and its lockfile, but never a downloaded SDK or user profile.
     for pathname in [
         "README.md", "SECURITY.md", "desktop/src-tauri/icons/app.svg", "docs/images/conflux-network.png",
-        "docs/getting-started.md", "docs/focus.md", "docs/models.md",
+        "docs/getting-started.md", "docs/continuous-work.md", "docs/focus.md", "docs/models.md",
         "docs/THIRD_PARTY.md", "docs/operations.md", "docs/verification.md",
         "docs/security.md", "docs/peer-trial.md", "docs/v2-scope.md",
         "scripts/fleet_soak.py", "scripts/soak.py",
         "scripts/test_fleet.py", "scripts/team_trial.py", "scripts/team_series.py",
         "scripts/verify_team_results.py", "scripts/verify_scale.py", "scripts/verify_peer_restart.py",
+        "scripts/verify_multiproject.py",
         "scripts/verify_backlog.py", "scripts/verify_ollama.py", "scripts/verify_public_source.py",
         "examples/game-pilot.json", "examples/game-exports.json", "examples/conflux.json",
         "examples/conflux-regression.json", "examples/conflux-regression.txt", "examples/conflux-scheduler.json",
@@ -185,7 +186,7 @@ def apple_bundle(args, bundle, scratch):
     info = {"CFBundleIdentifier":"com.confluxlabs.conflux","CFBundleName":"Conflux",
             "CFBundleDisplayName":"Conflux","CFBundleExecutable":"Conflux","CFBundlePackageType":"APPL",
             "CFBundleInfoDictionaryVersion":"6.0","CFBundleShortVersionString":VERSION,
-            "CFBundleVersion":"11","CFBundleIconFile":"Conflux.icns","LSMinimumSystemVersion":"13.0",
+            "CFBundleVersion":"12","CFBundleIconFile":"Conflux.icns","LSMinimumSystemVersion":"13.0",
             "LSApplicationCategoryType":"public.app-category.developer-tools",
             "NSHighResolutionCapable":True,"NSPrincipalClass":"NSApplication",
             "NSLocalNetworkUsageDescription":"Connect to trusted Conflux peers on your local network."}

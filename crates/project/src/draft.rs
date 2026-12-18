@@ -97,6 +97,14 @@ impl DraftEdits {
             .filter(|e| !e.remove)
             .map(|e| e.content.as_str())
     }
+    /// Only a single non-deletion can use the narrow creation prompt on
+    /// recovery. Additional staged files require the full editing protocol.
+    pub fn single_text(&self, path: &str) -> Option<&str> {
+        if self.edits.len() != 1 {
+            return None;
+        }
+        self.staged_text(path)
+    }
     pub fn only_replaces(&self, files: &[&File]) -> bool {
         self.edits
             .iter()

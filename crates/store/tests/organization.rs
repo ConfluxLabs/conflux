@@ -570,6 +570,7 @@ fn visual_checks_require_review_of_the_current_pixels() -> Result<()> {
                 blocking: false,
                 approve: true,
                 evidence: "The sign text follows the station selection in the scene.".into(),
+                suggestion: None,
                 reruns: vec![finding(index)],
             })?;
         }
@@ -893,6 +894,7 @@ fn reopening_an_accepted_decision_invalidates_its_transitive_consumers_after_rep
                 reviewer: reviewer.clone(),
                 blocking: false,
                 approve: true,
+                suggestion: None,
                 reruns: vec![],
                 evidence: "Checked that the departure hour agrees with the weekday timetable."
                     .into(),
@@ -1239,6 +1241,7 @@ fn late_claims_and_submissions_keep_the_original_git_basis() -> Result<()> {
                     blocking: false,
                     approve: true,
                     evidence: format!("Observed the updated {k} schedule for every train."),
+                    suggestion: None,
                     reruns: vec![finding(i)],
                 },
             )?;

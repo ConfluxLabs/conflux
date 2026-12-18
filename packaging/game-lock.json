@@ -1282,6 +1282,13 @@
         "sha256": "ffefb9af363e0e4592251b2533eb06453c8e470f7772e40263c4b2129251a6d5"
       },
       {
+        "package": "libssl-dev",
+        "version": "3.5.9-1~deb13u1",
+        "file": "pool/main/o/openssl/libssl-dev_3.5.9-1~deb13u1_amd64.deb",
+        "bytes": 2975776,
+        "sha256": "9988be213bb31bb87b07a61e6e201b1b570b500a607e4449725442add3a4d3e8"
+      },
+      {
         "package": "libstdc++6",
         "version": "14.2.0-19",
         "file": "pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb",

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WorkSource from './WorkSource.svelte';
   import type { Desk } from './workspace.svelte';
   import { samples, elapsed, label, rate, short, number, resumeLabel } from './client';
   import Portrait from './Portrait.svelte';
@@ -33,16 +34,19 @@
   {#if ws.agents.length}
     <div class="agents">
       {#each ws.agents as [id,a]}
+        {@const remote=d.peer_work?.find(j=>j.agent===id)}
         {@const claim=ws.live.find(c=>c.agent===id)}
         {@const job=d.jobs.find(j=>j.agent===id && j.project===view?.project)}
         {@const stats=d.experience[id]?.personal}
         <button class="panel profile" onclick={()=>ws.open('agent',id)}>
-          <div class="line"><Badge value={job||claim?'running':a.node!==d.device.id&&!d.peers[a.node]?.online?'offline':'idle'} text={job?.label}/><ArrowUpRight size={16} class="muted"/></div>
+          <div class="line"><Badge value={job||claim||remote?'running':a.node!==d.device.id&&!d.peers[a.node]?.online?'offline':'idle'} text={job?.label??remote?.label}/><ArrowUpRight size={16} class="muted"/></div>
           <Portrait avatar={a.profile.avatar} name={a.profile.name} size={112}/>
           <h2>{a.profile.name}</h2>
           <span class="muted">{label(a.provider)} · {a.model}</span>
           <div class="tags">{#each a.capabilities as skill}<Badge value={skill} dot={false}/>{/each}</div>
-          {#if claim}<p class="clip">{view?.tasks[claim.task]?.work.title}</p>{/if}
+          {#if claim}<p class="clip">{view?.tasks[claim.task]?.work.title}</p>
+          {:else if remote?.task}<p class="clip">{view?.tasks[remote.task]?.work.title}</p>
+          {:else if remote?.objective}<p class="clip">{view?.objectives[remote.objective]?.title.split('\n')[0]}</p>{/if}
           <div class="foot"><span><b>{stats?.accepted??0}</b> accepted</span><span><b>{stats?.reviews??0}</b> reviewed</span><span>{ws.device(a.node)}</span></div>
         </button>
       {/each}
@@ -90,9 +94,9 @@
     {/each}
   </section>
 {:else if ws.page==='Task board'}
-  {#each ws.objectives.filter(o=>!o.planned) as o}
-    {@const planning=d.jobs.find(j=>j.project===view?.project&&j.operation?.objective===o.id)}
-    <div class="banner"><ListTree size={18}/><div class="grow"><small>{planning?.agent?ws.name(planning.agent)+' is planning':'Awaiting a plan'}</small><strong>{o.title}</strong></div>
+  {#each ws.objectives.filter(o=>!o.planned&&!view?.dismissed?.includes(o.id)) as o}
+    {@const planning=d.jobs.find(j=>j.project===view?.project&&j.operation?.objective===o.id)??d.peer_work?.find(j=>j.objective===o.id)}
+    <div class="banner"><ListTree size={18}/><div class="grow"><small>{planning?.agent?ws.name(planning.agent)+' is planning':'Awaiting a plan'}</small><strong>{view?.origins?.[o.id]?o.title.split('\n')[0]:o.title}</strong><WorkSource {ws} objective={o.id} report/></div>
       <button onclick={()=>ws.open('plan',o.id)}>Define tasks<ChevronRight size={14}/></button>
     </div>
   {/each}
@@ -100,7 +104,7 @@
     <div class="search-field"><Search size={15}/><input aria-label="Filter tasks" placeholder="Find a task…" bind:value={query}/></div>
     <select aria-label="Filter by objective" bind:value={objective}>
       <option value="">All objectives</option>
-      {#each ws.objectives as o}<option value={o.id}>{o.title}</option>{/each}
+      {#each ws.objectives as o}<option value={o.id}>{o.title.split('\n')[0]}</option>{/each}
     </select>
     <div class="space"></div>
     {#if list}<label class="check"><input type="checkbox" bind:checked={audit}/>Include history</label>{/if}

@@ -13,7 +13,11 @@ class GuestCompiler(unittest.TestCase):
         for arch, data in json.loads(LOCK.read_bytes()).items():
             packages = {p["name"]: p for p in data["native"]}
             self.assertEqual(len(packages), len(data["native"]))
-            self.assertTrue({"gcc", "binutils", "musl-dev"} <= packages.keys())
+            self.assertTrue({"gcc", "binutils", "musl-dev", "openssl-dev", "openssl-libs-static"} <= packages.keys())
+            crypto = next(p for p in data["alpine"] if p["name"] == "libcrypto3")
+            for name in ("openssl-dev", "openssl-libs-static"):
+                self.assertEqual(packages[name]["version"], crypto["version"])
+                self.assertEqual(packages[name]["aports"], crypto["aports"])
             self.assertFalse(packages.keys() & {p["name"] for p in data["alpine"]})
             for pin in packages.values():
                 self.assertRegex(pin["sha256"], r"^[a-f0-9]{64}$")
@@ -21,6 +25,18 @@ class GuestCompiler(unittest.TestCase):
             for pin in display[arch]:
                 if pin["name"] in packages:
                     self.assertEqual(pin["sha256"], packages[pin["name"]]["sha256"])
+
+    def test_static_development_libraries_are_isolated_from_the_guest_loader(self):
+        for arch in ["aarch64", "x86_64"]:
+            self.assertEqual(compiler_file("openssl-dev", arch, "include/openssl/ssl.h"),
+                             "openssl/include/openssl/ssl.h")
+            self.assertEqual(compiler_file("openssl-libs-static", arch, "lib/libcrypto.a"),
+                             "openssl/lib/libcrypto.a")
+            self.assertIsNone(compiler_file("openssl-dev", arch, "lib/libcrypto.so"))
+            self.assertIsNone(compiler_file("openssl-libs-static", arch, "bin/openssl"))
+        gnu=json.loads(LOCK.with_name("game-lock.json").read_bytes())["x86_64"]["packages"]
+        versions={p["package"]:p["version"] for p in gnu}
+        self.assertEqual(versions["libssl-dev"], versions["libssl3t64"])
 
     def test_compiler_does_not_replace_the_loader_or_import_another_architecture(self):
         self.assertIsNone(compiler_file("musl-dev", "aarch64", "lib/libc.so"))

@@ -25,6 +25,7 @@
   <details class="item">
     <summary>Publication settings</summary>
     <div class="stack">
+      {#if info.route}<p>{info.route.detail}</p>{/if}
       <div class="line"><small>Designated publisher</small>
         <button class="text-btn" onclick={()=>ws.copy(info!.publisher)}>
           {info.designated_here?'This computer':ws.device(info.publisher)} · {short(info.publisher)}<Copy size={13}/>

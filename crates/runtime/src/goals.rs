@@ -189,7 +189,9 @@ pub(super) fn summaries(
                     },
                 ));
             }
-            let phase = if problem.is_some() {
+            let phase = if view.dismissed.contains(&objective.id) {
+                "Dismissed"
+            } else if problem.is_some() {
                 "Revise goal"
             } else if tasks.iter().any(|t| t.cancelled) {
                 "Incomplete"

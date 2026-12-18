@@ -28,6 +28,8 @@ mod focus;
 mod goals;
 pub use goals::{GoalInput, MeasurementInput};
 mod install;
+mod intake;
+pub use intake::IntakeRequest;
 mod licenses;
 mod ollama;
 mod settings;
@@ -37,6 +39,7 @@ pub use settings::*;
 mod baseline;
 mod benchmark;
 mod control;
+mod coordination;
 mod dashboard;
 mod execute;
 mod network;
@@ -66,6 +69,8 @@ pub struct Link {
     pub reconnects: u64,
     #[serde(skip)]
     active_pulls: usize,
+    #[serde(skip)]
+    offers: coordination::Offers,
     pub online: bool,
     pub received: u64,
     pub deferred: usize,
@@ -135,6 +140,7 @@ pub struct Runtime {
     pub peer: Option<Arc<Peer>>,
     sources: source::Sources,
     sign_in: Mutex<Option<CancellationToken>>,
+    intake_lock: tokio::sync::Mutex<()>,
     warm: tokio::sync::Mutex<Option<preload::Warm>>,
     state: Mutex<Inner>,
     wake: Notify,
@@ -182,6 +188,7 @@ impl Runtime {
             test_publisher: Default::default(),
             sources: Default::default(),
             sign_in: Mutex::new(None),
+            intake_lock: tokio::sync::Mutex::new(()),
             warm: tokio::sync::Mutex::new(None),
             db,
             peer: peer.map(Arc::new),
@@ -287,7 +294,18 @@ impl Runtime {
         prompt: &Prompt,
         urgent: bool,
     ) -> Result<Completion> {
-        self.generate_with_images(job, prompt, urgent, &[]).await
+        self.generate_with_images(job, prompt, urgent, &[], None)
+            .await
+    }
+    async fn generate_in(
+        self: &Arc<Self>,
+        guest: &mut conflux_isolation::Session,
+        job: &Job,
+        prompt: &Prompt,
+        urgent: bool,
+    ) -> Result<Completion> {
+        self.generate_with_images(job, prompt, urgent, &[], Some(guest))
+            .await
     }
     async fn generate_with_images(
         self: &Arc<Self>,
@@ -295,7 +313,11 @@ impl Runtime {
         prompt: &Prompt,
         urgent: bool,
         images: &[conflux_providers::Screenshot],
+        mut guest: Option<&mut conflux_isolation::Session>,
     ) -> Result<Completion> {
+        if let Some(workspace) = guest.as_deref_mut() {
+            workspace.require_live()?;
+        }
         let provider = job.provider.as_ref().context("missing provider")?;
         let b = provider.binding().clone();
         let v = self.db.view(&job.project)?;
@@ -413,9 +435,30 @@ impl Runtime {
                 }
             });
         let started = std::time::Instant::now();
-        let answer = provider
-            .inspect(prompt, images, &job.token, callback, window)
-            .await;
+        // A model response that depends on a lost workspace cannot be
+        // applied. Stop that request, while retaining the job's bounded
+        // failure accounting, saved edits and any unresolved billing hold.
+        let mut lost_guest = false;
+        let answer = if let Some(workspace) = guest {
+            let cancel = job.token.child_token();
+            let request = provider.inspect(prompt, images, &cancel, callback, window);
+            tokio::pin!(request);
+            tokio::select! {
+                biased;
+                reason = workspace.terminated() => {
+                    lost_guest = true;
+                    cancel.cancel();
+                    // Give the adapter a bounded chance to stop and report usage.
+                    let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
+                    Err(reason)
+                }
+                reply = &mut request => reply,
+            }
+        } else {
+            provider
+                .inspect(prompt, images, &job.token, callback, window)
+                .await
+        };
         let reported = answer
             .as_ref()
             .ok()
@@ -485,6 +528,9 @@ impl Runtime {
                 // A failed credential or quota check never reached a paid turn.
                 // Keep every possibly sent request held until an actual report.
                 self.db.settle(account, &nonce, &Default::default())?;
+                if lost_guest {
+                    return answer;
+                }
                 self.state
                     .lock()
                     .retry
@@ -758,6 +804,7 @@ impl Runtime {
         let subscriptions = tokio::spawn(self.clone().watch_subscription());
         let monitor = tokio::spawn(self.clone().monitor());
         let network = tokio::spawn(self.clone().synchronize());
+        let intake = tokio::spawn(self.clone().watch_intake());
         let mut expire = tokio::time::interval(Duration::from_secs(10));
         expire.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut collect = tokio::time::interval(Duration::from_secs(900));
@@ -818,6 +865,7 @@ impl Runtime {
         monitor.abort();
         subscriptions.abort();
         network.abort();
+        intake.abort();
         if let Some(peer) = &self.peer {
             peer.close().await?;
         }

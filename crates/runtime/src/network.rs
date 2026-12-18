@@ -53,6 +53,10 @@ impl Runtime {
         let first = !link.online;
         match progress {
             Ok(stats) => {
+                let changed = link.offers.update(start, stats.activity);
+                if changed {
+                    self.wake.notify_one();
+                }
                 link.online = true;
                 link.last_sync = now();
                 link.error = None;
@@ -138,12 +142,12 @@ impl Runtime {
                 });
                 queue.running.insert(task.id(), key);
             }
-            let project = tokio::select! {
-                _ = peer.notified() => {
+            let projects = tokio::select! {
+                changed = peer.notified() => {
                     tokio::time::sleep(Duration::from_millis(90)).await;
-                    None
+                    Some(changed)
                 }
-                s = signals.recv() => s.ok(),
+                s = signals.recv() => s.ok().map(|p| vec![p]),
                 _ = periodic.tick() => None,
                 Some(done) = pulls.join_next_with_id(), if !pulls.is_empty() => {
                     // A failed task must also release its peer's slot.
@@ -155,10 +159,9 @@ impl Runtime {
                     continue
                 }
             };
-            for p in self.db.projects().unwrap_or_default() {
-                if project.as_ref().is_some_and(|target| target != &p) {
-                    continue;
-                }
+            // Periodic reconciliation still visits every project, even
+            // when a neighbor disappears without sending a hint.
+            for p in projects.unwrap_or_else(|| self.db.projects().unwrap_or_default()) {
                 for a in peer.contacts(&p).unwrap_or_default() {
                     queue.schedule(a);
                 }
@@ -167,19 +170,24 @@ impl Runtime {
     }
 }
 
+// Different projects can share a device. Limit background pulls per
+// destination to leave capacity for other members and manual pairing.
+type PullKey = (String, String); // endpoint, project
+const PER_DEVICE: usize = 2;
+
 /// The newest contact wins, even if the old address is already queued.
 /// A signal or periodic tick during an in-flight pull schedules exactly one
 /// follow-up behind the other peers. Otherwise a missed tick costs 15 seconds.
 #[derive(Default)]
 struct PullQueue {
-    ready: VecDeque<String>,
-    pending: BTreeMap<String, Address>,
-    running: BTreeMap<tokio::task::Id, String>,
+    ready: VecDeque<PullKey>,
+    pending: BTreeMap<PullKey, Address>,
+    running: BTreeMap<tokio::task::Id, PullKey>,
 }
 
 impl PullQueue {
     fn schedule(&mut self, a: Address) {
-        let key = format!("{}/{}", a.project, a.addr.id);
+        let key = (a.addr.id.to_string(), a.project.clone());
         if self.pending.insert(key.clone(), a).is_none()
             && !self.running.values().any(|k| *k == key)
         {
@@ -187,8 +195,12 @@ impl PullQueue {
         }
     }
 
-    fn next(&mut self) -> Option<(String, Address)> {
-        let key = self.ready.pop_front()?;
+    fn next(&mut self) -> Option<(PullKey, Address)> {
+        let index = self
+            .ready
+            .iter()
+            .position(|k| self.running.values().filter(|run| run.0 == k.0).count() < PER_DEVICE)?;
+        let key = self.ready.remove(index)?;
         let address = self.pending.remove(&key)?;
         Some((key, address))
     }

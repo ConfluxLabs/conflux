@@ -65,6 +65,7 @@ async fn boot(suite: &str) -> Result<Session> {
         protection: None,
         layered: true,
         source: None,
+        input: proc.stdin.take().context("missing fixture input")?,
         proc,
         key,
         seq: 0,

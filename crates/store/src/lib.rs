@@ -776,7 +776,7 @@ impl Store {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         tx.execute("INSERT OR REPLACE INTO local(id,data) SELECT 'restored-settings',data FROM local WHERE id='settings'",[])?;
-        tx.execute("DELETE FROM local WHERE id='settings' OR id LIKE 'account-authorization/%' OR id LIKE 'limits/%'",[])?;
+        tx.execute("DELETE FROM local WHERE id='settings' OR id LIKE 'account-authorization/%' OR id LIKE 'limits/%' OR id LIKE 'intake/%'",[])?;
         tx.execute("DELETE FROM local WHERE id=?1", [backup::UPGRADE_KEY])?;
         tx.execute("DELETE FROM package_refs", [])?;
         tx.execute("DELETE FROM packages", [])?;

@@ -92,6 +92,8 @@ pub struct Vote {
     pub visual: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reruns: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualReview {
@@ -286,6 +288,23 @@ impl Candidate {
         }
         None
     }
+    /// The first two routine reviewers are independent. A split is the only
+    /// reason to assign a third. A blocking finding ends the review at once.
+    pub fn reviews_needed(&self) -> usize {
+        if self.review_gate() != Some(Gate::Review) {
+            return 0;
+        }
+        let count = self.reviews.len();
+        let target = if self.risk != Risk::Routine || count == 2 {
+            3usize
+        } else {
+            2
+        };
+        // Concurrent reviewers may all belong to one family. Keep a slot
+        // open for the missing independent family after reconciliation.
+        target.saturating_sub(count).max(1)
+    }
+
     pub fn gate(&self, epoch: u64, spec: &ProjectSpec) -> Gate {
         if self.reopened || self.invalidated_by.is_some() {
             return Gate::Stale;
@@ -370,6 +389,14 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publication_order: Vec<Id>,
     pub objectives: Map<Objective>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<Intake>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub origins: Map<Origin>,
+    /// Dismissed source IDs stay known across restarts, re-enrollment and
+    /// peer reconciliation. A direct revision explicitly returns one to work.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dismissed: BTreeSet<Id>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub goals: Map<crate::Goal>,
     /// IDs in signed replay order. No wall clock determines the next draft.
@@ -562,12 +589,25 @@ impl View {
         );
         Ok((c, base))
     }
+    pub(crate) fn similar_work(&self, title: &str) -> bool {
+        let terms = title_terms(title);
+        terms.is_empty()
+            || self
+                .objectives
+                .values()
+                .any(|o| similar_title(&terms, o.title.lines().next().unwrap_or_default()))
+            || self
+                .tasks
+                .values()
+                .any(|t| similar_title(&terms, &t.work.title))
+    }
+
     /// One accepted maintenance objective per vision or revision of human direction.
     /// Routine publication and agent-authored work cannot renew this allowance.
     pub fn discovery_basis(&self) -> Option<Id> {
         if self.paused
             || !substantive(&self.spec.vision)
-            || self.objectives.values().any(|o| !o.planned)
+            || self.objectives.values().any(|o| self.needs_plan(o))
             || self.tasks.values().any(|t| {
                 !t.cancelled
                     && t.accepted.is_none()
@@ -797,6 +837,68 @@ impl View {
         );
         Ok(a)
     }
+    pub(crate) fn define_plan(
+        &mut self,
+        objective: &str,
+        revision: u32,
+        tasks: &[Work],
+        at: u64,
+    ) -> Result<()> {
+        let o = self
+            .objectives
+            .get_mut(objective)
+            .context("unknown objective")?;
+        ensure!(
+            o.revision == revision && !o.planned && !self.dismissed.contains(objective),
+            "plan superseded"
+        );
+        check_plan(tasks)?;
+        let target = self.goals.get(objective).and_then(|g| g.target.as_ref());
+        if let Some(target) = target {
+            target.check_recipe(&self.spec)?;
+            ensure!(
+                tasks.iter().all(|w| w.criteria.len() < 32),
+                "reserve one criterion for the objective target"
+            );
+        }
+        for w in tasks {
+            let mut work = w.clone();
+            if let Some(target) = target {
+                // Bind the target to the work basis and candidate ID on every peer.
+                work.criteria.push(format!(
+                    "On the final combined change only, {}.",
+                    target.description()
+                ));
+            }
+            work.risk = std::iter::once(&o.title)
+                .chain(std::iter::once(&w.title))
+                .chain(&w.criteria)
+                .fold(w.risk, |current, s| current.max(crate::minimum_risk(s)));
+            work.depends = w
+                .depends
+                .iter()
+                .map(|d| task_id(objective, revision, d))
+                .collect();
+            let key = task_id(objective, revision, &work.key);
+            self.tasks.insert(
+                key.clone(),
+                Task {
+                    id: key,
+                    objective: objective.to_owned(),
+                    revision,
+                    work,
+                    priority: o.priority,
+                    created: at,
+                    round: 0,
+                    accepted: None,
+                    question: None,
+                    cancelled: false,
+                },
+            );
+        }
+        o.planned = true;
+        Ok(())
+    }
     fn current(&self, candidate: &str) -> Result<&Candidate> {
         let c = self
             .candidates
@@ -925,6 +1027,7 @@ impl View {
                 self.spec = spec.as_ref().clone();
                 self.snapshot = None;
                 self.publication_order.clear();
+                self.intake = None;
             }
             Snapshot { snapshot } => {
                 ensure!(
@@ -1002,6 +1105,7 @@ impl View {
                         .any(|o| o.id != *id && o.title.trim().eq_ignore_ascii_case(title.trim())),
                     "objective already exists"
                 );
+                self.dismissed.remove(id);
                 if let Some(goal) = goal {
                     self.goals.insert(id.clone(), goal.clone());
                 } else {
@@ -1018,6 +1122,62 @@ impl View {
                         planned: false,
                     },
                 );
+            }
+            Intake {
+                previous,
+                spec,
+                settings,
+            } => {
+                ensure!(
+                    publisher && grant.trusted && grant.maintain(),
+                    "only the publisher can manage intake"
+                );
+                ensure!(
+                    *spec == digest(&self.spec) && previous.as_deref() == self.intake_revision(),
+                    "intake or project changed. Inspect it again"
+                );
+                if let Some(settings) = settings {
+                    settings.check(&self.spec)?;
+                }
+                self.intake = Some(crate::Intake {
+                    grant: id.into(),
+                    epoch: e.epoch,
+                    spec: spec.clone(),
+                    settings: settings.clone(),
+                });
+            }
+            DismissIntake {
+                objective,
+                revision,
+            } => {
+                ensure!(
+                    publisher && grant.trusted && grant.maintain(),
+                    "only the publisher can dismiss incoming work"
+                );
+                ensure!(
+                    *revision == 1 && self.dismissible(objective),
+                    "request changed or already at integration. Review the current work"
+                );
+                self.dismissed.insert(objective.clone());
+                for task in self
+                    .tasks
+                    .values_mut()
+                    .filter(|t| t.objective == *objective && t.revision == *revision)
+                {
+                    task.cancelled = true;
+                }
+            }
+            ImportIssue {
+                grant: revision, ..
+            }
+            | FollowUp {
+                grant: revision, ..
+            } => {
+                ensure!(
+                    publisher && grant.trusted && grant.maintain(),
+                    "only the publisher can import work"
+                );
+                self.admit(e, revision)?;
             }
             Opportunity {
                 basis,
@@ -1086,56 +1246,7 @@ impl View {
                 revision,
                 tasks,
             } => {
-                let o = self
-                    .objectives
-                    .get_mut(objective)
-                    .context("unknown objective")?;
-                ensure!(o.revision == *revision && !o.planned, "plan superseded");
-                check_plan(tasks)?;
-                let target = self.goals.get(objective).and_then(|g| g.target.as_ref());
-                if let Some(target) = target {
-                    target.check_recipe(&self.spec)?;
-                    ensure!(
-                        tasks.iter().all(|w| w.criteria.len() < 32),
-                        "reserve one criterion for the objective target"
-                    );
-                }
-                for w in tasks {
-                    let mut work = w.clone();
-                    if let Some(target) = target {
-                        // Bind the target to the work basis and candidate ID on every peer.
-                        work.criteria.push(format!(
-                            "On the final combined change only, {}.",
-                            target.description()
-                        ));
-                    }
-                    work.risk = std::iter::once(&o.title)
-                        .chain(std::iter::once(&w.title))
-                        .chain(&w.criteria)
-                        .fold(w.risk, |current, s| current.max(crate::minimum_risk(s)));
-                    work.depends = w
-                        .depends
-                        .iter()
-                        .map(|d| task_id(objective, *revision, d))
-                        .collect();
-                    let key = task_id(objective, *revision, &work.key);
-                    self.tasks.insert(
-                        key.clone(),
-                        Task {
-                            id: key,
-                            objective: objective.clone(),
-                            revision: *revision,
-                            work,
-                            priority: o.priority,
-                            created: e.time,
-                            round: 0,
-                            accepted: None,
-                            question: None,
-                            cancelled: false,
-                        },
-                    );
-                }
-                o.planned = true;
+                self.define_plan(objective, *revision, tasks, e.time)?;
             }
             Claim {
                 task,
@@ -1453,6 +1564,7 @@ impl View {
                 blocking,
                 evidence,
                 reruns,
+                suggestion,
             } => {
                 let c = self.current(candidate)?;
                 ensure!(
@@ -1468,6 +1580,17 @@ impl View {
                         && !(*blocking && *approve),
                     "insufficient independent review evidence"
                 );
+                if let Some(idea) = suggestion {
+                    ensure!(
+                        *approve
+                            && !*blocking
+                            && c.risk == Risk::Routine
+                            && self.suggestion_grant(&self.tasks[&c.task])
+                                == Some(idea.grant.as_str()),
+                        "follow-ups require an authorized, nonblocking routine approval"
+                    );
+                    idea.check()?;
+                }
                 let checks: BTreeSet<_> = reruns.iter().map(|f| &f.check).collect();
                 let mut proofs: BTreeSet<_> = c
                     .checks
@@ -1510,6 +1633,7 @@ impl View {
                         blocking: *blocking,
                         evidence: evidence.clone(),
                         reruns: reruns.clone(),
+                        suggestion: suggestion.clone(),
                     },
                 );
             }

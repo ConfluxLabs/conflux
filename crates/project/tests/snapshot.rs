@@ -856,6 +856,8 @@ fn connected_scopes_are_local_and_bound_to_reviewable_changes() -> Result<()> {
         Preset::GamePilot,
         Preset::GameExports,
         Preset::ConfluxScheduling,
+        Preset::ConfluxDevelopment,
+        Preset::ConfluxRuntime,
         Preset::ConfluxChecks,
     ] {
         let spec = preset.spec()?;
@@ -863,6 +865,72 @@ fn connected_scopes_are_local_and_bound_to_reviewable_changes() -> Result<()> {
         assert_eq!(spec.allowed_providers, ["local".into()].into());
         assert!(!spec.checks.is_empty());
     }
+    let dev = Preset::ConfluxDevelopment.spec()?;
+    let source = &dev.repos[0];
+    for path in [
+        "crates/project/src/context.rs",
+        "crates/project/src/symbols.rs",
+        "crates/scheduler/tests/allocation.rs",
+        "crates/avatar/src/lib.rs",
+        "crates/project/tests/search.rs",
+    ] {
+        assert!(editable(&dev, source, path), "{path}");
+    }
+    for path in [
+        "crates/core/src/domain.rs",
+        "crates/project/src/self_project/check.py",
+        "crates/project/src/access.rs",
+        "crates/project/tests/snapshot.rs",
+        "crates/project/Cargo.toml",
+        "crates/providers/src/threads.rs",
+        "crates/publisher/src/github.rs",
+        "crates/scheduler/src/tests/history.rs",
+        "Cargo.lock",
+        "examples/conflux.json",
+    ] {
+        assert!(!editable(&dev, source, path), "{path}");
+    }
+    let engine = Preset::ConfluxRuntime.spec()?;
+    let scoped = &engine.repos[0];
+    assert_eq!(engine.min_disk_mib, 6144);
+    assert!(
+        scoped
+            .inputs
+            .iter()
+            .any(|p| p == "scripts/guest-loopback-test.py")
+    );
+    assert!(!editable(&engine, scoped, "scripts/guest-loopback-test.py"));
+    for path in [
+        "crates/runtime/src/workflow.rs",
+        "crates/runtime/src/prompts/outline.rs",
+        "crates/runtime/src/focus.rs",
+        "crates/runtime/src/coordination.rs",
+        "crates/runtime/tests/priority.rs",
+    ] {
+        assert!(editable(&engine, scoped, path), "{path}");
+        assert!(!editable(&dev, source, path), "{path}");
+    }
+    for path in [
+        "crates/runtime/src/control.rs",
+        "crates/runtime/src/lib.rs",
+        "crates/runtime/src/providers.rs",
+        "crates/providers/src/ledger.rs",
+        "crates/runtime/src/tests/publication.rs",
+        "crates/core/src/domain.rs",
+        "crates/runtime/src/publishing.rs",
+        "crates/project/src/self_project/check.py",
+        "crates/publisher/src/github.rs",
+        "crates/isolation/src/lib.rs",
+        "Cargo.lock",
+    ] {
+        assert!(!editable(&engine, scoped, path), "{path}");
+    }
+    assert_eq!(
+        engine.cargo_roots["conflux/Cargo.lock"],
+        ["conflux-runtime"]
+    );
+    assert_eq!(engine.toolchains["openssl-static"], "3.5");
+    assert_eq!(engine.checks[0].argv.last().unwrap(), "runtime");
     let app = Preset::ConfluxScheduling.spec()?;
     let repo = &app.repos[0];
     for path in [
@@ -998,7 +1066,10 @@ async fn pinned_edits_survive_only_unchanged_file_contents_and_modes() -> Result
         assert_eq!(carried.staged_text("demo/src/same"), Some("proposed"));
         assert_eq!(carried.staged_text("demo/src/new"), Some("proposed"));
         assert_eq!(carried.state().as_array().unwrap().len(), 2);
+        assert!(carried.single_text("demo/src/new").is_none());
         carried.unstage("demo/src/new")?;
+        assert!(carried.single_text("demo/src/new").is_none());
+        assert_eq!(carried.single_text("demo/src/same"), Some("proposed"));
         DraftEdits::restore(&next_tree, "task", 0, &serde_json::to_vec(&carried)?).await?;
     }
     Ok(())

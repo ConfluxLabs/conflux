@@ -12,6 +12,7 @@ pub struct GitHub {
     client: Transport,
     token: HeaderValue,
     read_only: bool,
+    source: Option<(Id, Issue)>,
 }
 struct Transport {
     http: Client,
@@ -227,6 +228,33 @@ fn verify_runs(data: &Value, rules: &Protection, head: &str) -> Result<bool> {
 }
 
 impl GitHub {
+    /// Only the original, unsteered issue may be linked. Never send the
+    /// report, generated text or a cross-repository reference to a PR.
+    pub fn with_origin(mut self, v: &View, c: &Candidate) -> Self {
+        self.source = match v.tasks.get(&c.task) {
+            Some(t) if t.revision == 1 => match v.origins.get(&t.objective) {
+                Some(Origin::Github { issue }) => Some((c.id.clone(), issue.clone())),
+                _ => None,
+            },
+            _ => None,
+        };
+        self
+    }
+    fn description(&self, r: &Repository, c: &Candidate) -> Result<String> {
+        let mut text = pull_body(c)?;
+        if let Some((candidate, issue)) = &self.source
+            && candidate == &c.id
+        {
+            let rules = self.rules(r)?;
+            if rules.visibility == Visibility::Public
+                && rules.remote == issue.remote
+                && rules.repository_id.to_string() == issue.repository_id
+            {
+                text.push_str(&format!("\n\nRefs #{}", issue.number));
+            }
+        }
+        Ok(text)
+    }
     pub async fn connect(enrollment: &Enrollment) -> Result<Self> {
         Self::access(enrollment, false).await
     }
@@ -344,6 +372,7 @@ impl GitHub {
             token,
             enrollment: enrollment.clone(),
             read_only,
+            source: None,
         })
     }
     fn rules(&self, r: &Repository) -> Result<&Protection> {
@@ -442,7 +471,7 @@ impl Forge for GitHub {
         self.base(repo).await
     }
     async fn stage(&self, r: &Repository, c: &Candidate, changes: &ChangeSet) -> Result<Stage> {
-        let body = pull_body(c)?;
+        let body = self.description(r, c)?;
         self.base(r).await?;
         let (tree, expected) = self.reviewed_tree(r, changes).await?;
         let mut entries = vec![];

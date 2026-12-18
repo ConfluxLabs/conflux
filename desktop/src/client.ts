@@ -38,7 +38,7 @@ export interface Project {
 export interface Checkout {
   name:string;remote:string;branch:string;revision:string;entries:string[];omitted:boolean
 }
-export type LocalTemplate='conflux_checks'|'conflux_regression'|'conflux_scheduling'|'game_exports'|'game_pilot';
+export type LocalTemplate='conflux_checks'|'conflux_regression'|'conflux_scheduling'|'conflux_development'|'conflux_runtime'|'game_exports'|'game_pilot';
 export interface CheckoutRequest {preset:LocalTemplate;roots:MapOf<string>;name:string;allowed_model_licenses:string[];hosted_providers:string[]}
 export interface CheckoutPreview {
   spec:Spec;expected:string;files:number;bytes:number;
@@ -97,6 +97,23 @@ export function resumeLabel(d:Snapshot,id:string) {
     !d.bids.some(b=>b.task===id)) return undefined;
   return saved.correction?'Ready to correct':'Ready to resume';
 }
+export type IssueSelection = 'labelled'|'collaborators'|'open';
+export type WorkOrigin = {kind:'github';issue:{remote:string;repository_id:string;number:number;issue_id:string}}|
+  {kind:'review';candidate:string;reviewer:string};
+export interface IntakeSettings {
+  issues:{remote:string;repository_id:string;selection:IssueSelection}|null;
+  limit:number;follow_ups:boolean;
+}
+export interface IntakeStatus {
+  dismissible?:string[];
+  active:boolean;publisher:boolean;hold:string|null;revision:string|null;settings:IntakeSettings|null;
+  issues:number;follow_ups:number;
+  cursor:null|{last:number;next:number;page:number;scanned:number;admitted:number;problem:string|null};
+}
+export interface IntakePreview {
+  project:string;spec:string;approval:string;scope:IntakeSettings;
+  scanned?:number;eligible?:{number:number;title:string}[];more?:boolean;
+}
 export interface Objective {id:string;title:string;priority:string;revision:number;created:number;planned:boolean}
 export interface Task {
   id:string;objective:string;revision:number;priority:string;created:number;round:number;accepted:string|null;
@@ -115,7 +132,7 @@ export interface Candidate {
   id:string;attempt:string;task:string;round:number;rebased_from?:string;artifact:string;changes:string[];authors:string[];risk:string;created:number;
   checks:{check:string;passed:boolean;proof:string}[];validator:string|null;permit:boolean;published:boolean;reopened:boolean;invalidated_by?:string;
   visual?:{author:string;proofs:string[];approve:boolean;evidence:string};
-  reviews:MapOf<{reviewer:string;family:string;visual?:boolean;weight:number;approve:boolean;blocking:boolean;evidence:string;reruns?:{check:string;proof:string;passed:boolean}[]}>;
+  reviews:MapOf<{reviewer:string;family:string;visual?:boolean;weight:number;approve:boolean;blocking:boolean;evidence:string;suggestion?:{grant:string;title:string;verification:string};reruns?:{check:string;proof:string;passed:boolean}[]}>;
   staged:MapOf<{repo:string;pr:number;merge:string|null;head:string}>
 }
 export type Channel = 'organization' | 'project' | {task:string} | {assistance:string} | {review:string} | {direct:string};
@@ -143,6 +160,8 @@ export interface Contribution {
 export interface View {
   project:string;spec:Spec;paused:boolean;project_paused:boolean;organization_paused:boolean;epoch:number;snapshot:{manifest:string;bytes:number}|null;
   goals?:MapOf<GoalPolicy>;continuations?:string[];
+  origins?:MapOf<WorkOrigin>;
+  dismissed?:string[];
   objectives:MapOf<Objective>;tasks:MapOf<Task>;attempts:MapOf<Attempt>;candidates:MapOf<Candidate>;
   agents:MapOf<Agent>;knowledge:MapOf<Note>;note_order?:string[];messages:Message[];conflicts:MapOf<string>
 }
@@ -183,12 +202,14 @@ export interface Snapshot {
   peers:MapOf<{endpoint:string;online:boolean;last_sync:number}>;
   links:MapOf<{endpoint:string;project:string;online:boolean;last_sync:number;pulling_since?:number|null;last_pull_ms?:number|null;reconnects?:number;error:string|null;received:number;deferred:number;deferred_bytes:number;largest_deferred?:number}>;
   publication:null|{
+    route:{mode:'proposal'|'reconcile'|'policy'|'scope'|'grant'|'paused'|'delegated'|'enrolled';label:string;detail:string};
     publisher:string;state:string;designated_here:boolean;policy_enabled:boolean;project_enabled:boolean;dispatch_enabled:boolean;
     local_valid:boolean;paused:boolean;
     local:null|{expires:number;app_id:number;installation_id:number;repositories:MapOf<{remote:string;branch:string;visibility:'private'|'internal'|'public';checks:MapOf<number>}>};
     outstanding:null|{id:string;merged:number;staged:number;repositories:number;stale:boolean}
   };
   projects:Project[];view:View|null;spec_hash:string|null;policy:{owner:string;publisher:string;grants:MapOf<Grant>;allow_publish:boolean}|null;
+  intake?:IntakeStatus|null;
   goal_status?:MapOf<GoalStatus>;
   resumptions?:MapOf<{attempt:string;used:number;limit:number;correction:boolean;next_step:string|null}>;
   active_attempts:MapOf<string>;preferred_candidates:MapOf<string>;
@@ -201,6 +222,7 @@ export interface Snapshot {
   metrics:MapOf<number>;waiting:MapOf<string[]>;bids:{task:string;agent:string;score:number;probability:number;exploring:boolean;continuing?:boolean;estimated_tokens:number;estimated_seconds:number;first_pass:number;review_effort:number;funding:{route:'local'|'included'|'metered';scarcity:number}}[];
   model_usage:{agent:string;model:string;provider:string;activity:string;calls:number;failures:number;interruptions:number;
     input:number;output:number;unreported:number;millis:number;peak_mib:number;updated:number}[];
+  peer_work?:{node:string;agent:string|null;label:string;objective:string|null;task:string|null}[];
   jobs:{key:string;project:string;task:string|null;agent:string|null;started:number;label:string;provider?:string|null;
     reserved?:{memory_mib:number;disk_mib:number}|null;
     operation?:{kind:string;review?:boolean;objective?:string;candidate?:string;attempt?:string};
@@ -238,7 +260,7 @@ export interface GuestTest {
 export interface ReleaseCheck {
   installed:string;latest:string|null;state:'available'|'current'|'ahead'|'unpublished';page:string
 }
-type Intent = 'doctor' | 'check_release' | 'relocate' | 'check_guest' | 'local_template' | 'preview_checkouts' | 'connect_checkouts' | 'game_template' | 'conflux_template' | 'create_example' | 'inspect_repository' | 'inspect_revisions' | 'update_revisions' | 'preview_repository' | 'import_repository' | 'status' | 'portrait' | 'create' | 'update_project' | 'objective' | 'steer' | 'plan' | 'audience' | 'announce' | 'message' | 'mention' | 'respond'
+type Intent = 'inspect_intake' | 'enable_intake' | 'check_intake' | 'disable_intake' | 'intake_status' | 'dismiss_intake' | 'doctor' | 'check_release' | 'relocate' | 'check_guest' | 'local_template' | 'preview_checkouts' | 'connect_checkouts' | 'game_template' | 'conflux_template' | 'create_example' | 'inspect_repository' | 'inspect_revisions' | 'update_revisions' | 'preview_repository' | 'import_repository' | 'status' | 'portrait' | 'create' | 'update_project' | 'objective' | 'steer' | 'plan' | 'audience' | 'announce' | 'message' | 'mention' | 'respond'
   | 'note' | 'answer' | 'reopen' | 'cancel' | 'permit' | 'pause' | 'stop_local' | 'contribute' | 'account' | 'billing_history' | 'withdraw' | 'thread' | 'decisions' | 'decision' | 'search'
   | 'withdraw_publisher' | 'symbols' | 'evidence' | 'visual_assessment' | 'patch' | 'invite' | 'join' | 'revoke' | 'ticket' | 'pair' | 'profile' | 'refresh' | 'setup_environment' | 'setup_local' | 'setup_team' | 'project_focus' | 'set_project_focus' | 'model_licenses' | 'set_model_licenses' | 'inspect_ollama' | 'ollama_terms' | 'import_ollama' | 'test_ollama' | 'inspect_cargo' | 'prepare_cargo' | 'remove_cargo' | 'cancel_install' | 'detach' | 'baseline' | 'benchmark_model' | 'adoption' | 'preview_share' | 'share' | 'provider_models' | 'codex_login' | 'codex_logout' | 'cancel_login' | 'setup_provider';
 

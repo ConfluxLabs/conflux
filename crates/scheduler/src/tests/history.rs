@@ -74,6 +74,7 @@ fn vote(blocking: bool) -> Vote {
         blocking,
         evidence: "Rejected with recorded evidence".into(),
         visual: false,
+        suggestion: None,
         reruns: vec![],
     }
 }

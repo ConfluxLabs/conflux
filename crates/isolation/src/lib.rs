@@ -12,7 +12,7 @@ use std::{
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    process::{Child, ChildStdin, Command},
     time::{Instant, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
@@ -253,6 +253,9 @@ impl Config {
 
 pub struct Session {
     proc: Child,
+    // Child::wait closes the child's stdin. Own the pipe independently so a
+    // cancelled wait cannot interrupt the next authenticated broker request.
+    input: ChildStdin,
     key: [u8; 32],
     seq: u64,
     deadline: Instant,
@@ -346,9 +349,8 @@ impl Session {
                 Stdio::null()
             })
             .spawn()?;
-        proc.stdin
-            .as_mut()
-            .unwrap()
+        let mut input = proc.stdin.take().context("missing guest input")?;
+        input
             .write_all(&frame(&serde_json::to_vec(&boot)?, 16384)?)
             .await?;
         let mut session = Self {
@@ -357,6 +359,7 @@ impl Session {
             layered,
             source: None,
             proc,
+            input,
             key,
             seq: 0,
             deadline: Instant::now() + Duration::from_secs(lim.seconds as u64),
@@ -375,6 +378,26 @@ impl Session {
         );
         Ok(session)
     }
+    /// Check before reserving allowance for a guest-dependent model turn.
+    pub fn require_live(&mut self) -> Result<()> {
+        ensure!(
+            Instant::now() < self.deadline,
+            "private guest time limit reached"
+        );
+        ensure!(self.proc.try_wait()?.is_none(), "private guest exited");
+        Ok(())
+    }
+
+    /// Race a model request against the lifetime of its specific workspace.
+    /// A dropped wait leaves the authenticated channel usable.
+    pub async fn terminated(&mut self) -> anyhow::Error {
+        match timeout_at(self.deadline, self.proc.wait()).await {
+            Err(_) => anyhow::anyhow!("private guest time limit reached"),
+            Ok(Ok(_)) => anyhow::anyhow!("private guest exited during generation"),
+            Ok(Err(error)) => anyhow::Error::new(error).context("lost private guest"),
+        }
+    }
+
     async fn send(&mut self, req: Request) -> Result<Reply> {
         let cancel = self.cancel.clone();
         let result = tokio::select! {
@@ -383,7 +406,7 @@ impl Session {
                 let mut next=req;
                 loop{
                     let frame=authenticated(&self.key,self.seq*2,&next)?;
-                    self.proc.stdin.as_mut().context("VM stopped")?.write_all(&frame).await?;
+                    self.input.write_all(&frame).await?;
                     let reader=self.proc.stdout.as_mut().context("VM stopped")?;
                     let len=reader.read_u32().await? as usize;
                     ensure!(len<=MAX_FRAME,"oversize VM reply");
@@ -549,7 +572,7 @@ impl Session {
     }
     pub async fn finish(mut self) -> Result<()> {
         self.send(Request::Finish).await?;
-        drop(self.proc.stdin.take());
+        drop(self.input);
         let status = tokio::time::timeout(Duration::from_secs(7), self.proc.wait()).await??;
         ensure!(status.success(), "VM cleanup did not finish normally");
         Ok(())

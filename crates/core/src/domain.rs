@@ -1,4 +1,4 @@
-use crate::{digest, valid_hash, valid_name};
+use crate::{IntakeSettings, Issue, Suggestion, digest, valid_hash, valid_name};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -851,6 +851,26 @@ pub enum Action {
         revision: u32,
         goal: crate::Goal,
     },
+    Intake {
+        previous: Option<Id>,
+        spec: Id,
+        settings: Option<IntakeSettings>,
+    },
+    ImportIssue {
+        grant: Id,
+        issue: Issue,
+        title: String,
+        body: String,
+    },
+    DismissIntake {
+        objective: Id,
+        revision: u32,
+    },
+    FollowUp {
+        grant: Id,
+        candidate: Id,
+        reviewer: Id,
+    },
     Opportunity {
         basis: Id,
         agent: Id,
@@ -915,6 +935,8 @@ pub enum Action {
         evidence: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reruns: Vec<Finding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestion: Option<Suggestion>,
     },
     VisualAssessment {
         candidate: Id,

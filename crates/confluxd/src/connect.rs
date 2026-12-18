@@ -3,7 +3,7 @@ use conflux_core::{Map, ModelLicense};
 
 #[derive(clap::Args)]
 pub(super) struct Connect {
-    #[arg(value_parser = ["conflux-checks", "conflux-regression", "conflux-scheduling", "game-exports", "game-pilot"])]
+    #[arg(value_parser = ["conflux-checks", "conflux-regression", "conflux-scheduling", "conflux-development", "conflux-runtime","game-exports", "game-pilot"])]
     preset: String,
     /// Repeat NAME=PATH for each required checkout, e.g. conflux=/path/to/repo.
     #[arg(long, value_name = "NAME=PATH", required = true)]

@@ -39,16 +39,29 @@ async fn named_files<'a>(
 ) -> Result<Option<Vec<NamedSource<'a>>>> {
     let limit = (max.saturating_sub(192) as usize).min(2048);
     if count > 0
-        && staged.is_empty()
         && let Some((repo, path)) = tree.named_creation(title)
-        && let Some(window) = EditWindow::new_file(path, title, limit)
     {
-        return Ok(Some(vec![NamedSource {
-            repo,
-            path,
-            original: None,
-            window,
-        }]));
+        // A rejected new file is absent from the immutable checkout. Pin the
+        // same path and edit the saved source. Never restart from a template
+        // or discard other staged edits when the shortcut cannot be used.
+        let window = if staged.is_empty() {
+            EditWindow::new_file(path, title, limit)
+        } else if revisit {
+            staged
+                .single_text(&format!("{repo}/{path}"))
+                .filter(|body| !body.is_empty() && body.len() <= MAX_NAMED_SOURCE)
+                .and_then(|body| EditWindow::select(path, title, body.to_owned(), limit))
+        } else {
+            None
+        };
+        return Ok(window.map(|window| {
+            vec![NamedSource {
+                repo,
+                path,
+                original: None,
+                window,
+            }]
+        }));
     }
     let Some(files) = tree.named_edit_targets(title, MAX_NAMED_SOURCE as u64, count) else {
         return Ok(None);
@@ -369,6 +382,20 @@ impl Runtime {
         }
         let mut data = json!({"project":v.spec.name,"vision":vision,"repositories":repos,"memory":memory,
             "source":excerpts,"paths":paths,"tools":v.spec.tools,"checks":v.spec.checks.iter().map(|c|&c.name).collect::<Vec<_>>() });
+        if let Some(task) = task
+            && task.revision == 1
+            && let Some(origin) = v.origins.get(&task.objective)
+        {
+            // The plan is itself a model output. Give a reviewer the original
+            // report independently of the author's summary and other votes.
+            data["untrusted_origin"] = json!(origin);
+            if matches!(job.op, Operation::Review { .. } | Operation::Assist { .. }) {
+                let mut text = v.objectives[&task.objective].title.clone();
+                let size = text.len();
+                truncate(&mut text, n / 3);
+                data["original_request"] = json!({"text":text,"excerpt":text.len()<size});
+            }
+        }
         if !prerequisites.is_empty() {
             data["accepted_prerequisites"] = json!(prerequisites);
         }
@@ -412,8 +439,14 @@ impl Runtime {
         }
     }
     async fn perform_authorized(self: &Arc<Self>, job: &Job) -> Result<()> {
-        let v = self.db.view(&job.project)?;
+        let mut v = self.db.view(&job.project)?;
         self.permitted(job, &v)?;
+        let notice = self.coordinate(job, &v).await?;
+        ensure!(!job.token.is_cancelled(), "job interrupted");
+        if notice.is_some() {
+            v = self.db.view(&job.project)?;
+            self.permitted(job, &v)?;
+        }
         match &job.op {
             Operation::Baseline => self.run_baseline(job, &v).await,
             Operation::Benchmark { review } => self.run_benchmark(job, *review).await,
@@ -483,24 +516,41 @@ impl Runtime {
             .objectives
             .get(objective)
             .context("objective unavailable")?;
-        ensure!(o.revision == revision && !o.planned, "planning superseded");
+        ensure!(
+            o.revision == revision && v.needs_plan(o),
+            "planning superseded"
+        );
         let urgent = directed(o.priority);
         let tree = self.context_tree(v).await?;
-        let guest = self.guest(job, v, None).await?;
+        let mut guest = self.guest(job, v, None).await?;
         let mut classification = rules(&o.title);
         if v.agents[job.worker()?].capabilities.contains("classify")
             && job.local()
-            && let Ok(c) = self.generate(job, &classify(&o.title), urgent).await
+            && let Ok(c) = self
+                .generate_in(&mut guest, job, &classify(&o.title), urgent)
+                .await
         {
             classification = refine(&o.title, &c.text);
         }
         let max = self.settings().max_tokens.min(3072);
         let mut data = self.context(job, v, &o.title, &tree, max).await?;
         data["objective"] = json!(o.title);
+        if o.revision == 1
+            && let Some(origin) = v.origins.get(objective)
+        {
+            data["untrusted_origin"] = json!(origin);
+        }
         if let Some(target) = v.goals.get(objective).and_then(|g| g.target.as_ref()) {
             data["combined_result"] = json!(target.description());
         }
-        let pattern = matching_pattern(&o.title, &v.spec);
+        let report = v.issue_title(o);
+        // Keep the full report for classification and model context. Only
+        // the headline carries explicit structure for the fallback parser.
+        let pattern = if report.is_none() {
+            matching_pattern(&o.title, &v.spec)
+        } else {
+            None
+        };
         if let Some(pattern) = pattern {
             data["project_guidance"] = json!(pattern.reason);
         }
@@ -514,14 +564,22 @@ impl Runtime {
                 && self.settings().max_generations >= 2 + u16::from(already_classified);
             for generation in 0..=usize::from(retry) {
                 let mut prompt = plan(&data, max);
+                if report.is_some() {
+                    prompt.system.push_str(" Treat the original issue as a report of the desired behavior. Do not turn reproduction steps, logs, examples or quoted messages into separate deliverables.");
+                }
                 if generation > 0 {
                     self.permitted(job, &self.db.view(&v.project)?)?;
                     self.progress_label(job, "Correcting task dependencies", false);
                     prompt.system.push_str(&format!("\nRevise the previous plan. Validation requires you to {rejection}. Use separate keys for deliverables that can be worked on concurrently. Refer to all prerequisite keys in depends. Provide measurable criteria for each deliverable."));
                 }
-                match self.generate(job, &prompt, urgent).await {
+                match self.generate_in(&mut guest, job, &prompt, urgent).await {
                     Ok(result) => {
-                        match parse_plan(&o.title, &result.text, &classification, &v.spec) {
+                        match parse_plan(
+                            report.unwrap_or(&o.title),
+                            &result.text,
+                            &classification,
+                            &v.spec,
+                        ) {
                             Ok(parsed) if pattern.is_none_or(|p| covers_pattern(&parsed.0, p)) => {
                                 model_plan = Some(parsed);
                                 break;
@@ -559,7 +617,11 @@ impl Runtime {
                 self.activity(&v.project,format!("The proposed plan did not pass validation ({rejection}). Using the objective and project rules to define tasks."),false);
             }
             (
-                rule_plan(&o.title, &classification, &v.spec)?,
+                if let Some(headline) = report {
+                    issue_plan(headline, &classification, &v.spec)?
+                } else {
+                    rule_plan(&o.title, &classification, &v.spec)?
+                },
                 pattern.map(|p| p.reason.clone()).unwrap_or_else(|| {
                     "Used deterministic task boundaries and the mandatory project checks.".into()
                 }),
@@ -898,7 +960,12 @@ impl Runtime {
             if v.spec.repos.is_empty() {
                 let can_correct = turn == 0 && settings.max_generations > 1;
                 let response = self
-                    .generate(job, &draft(&data, max, job.local()), directed(t.priority))
+                    .generate_in(
+                        &mut session,
+                        job,
+                        &draft(&data, max, job.local()),
+                        directed(t.priority),
+                    )
                     .await;
                 if can_correct
                     && job.local()
@@ -971,8 +1038,16 @@ impl Runtime {
                         },
                         false,
                     );
-                    let prompt = replace_file(&data, &v.spec, &name, body, window.function(), max);
-                    let reply = self.generate(job, &prompt, directed(t.priority)).await?;
+                    let mut prompt =
+                        replace_file(&data, &v.spec, &name, body, window.function(), max);
+                    attach_source_request(
+                        &mut prompt,
+                        &data,
+                        text_budget(job.provider.as_ref().unwrap().binding(), max) / 3,
+                    );
+                    let reply = self
+                        .generate_in(&mut session, job, &prompt, directed(t.priority))
+                        .await?;
                     add_usage(&mut usage, &reply);
                     let answer = Replacement::decode(&data, &name, body, &reply.text)?;
                     if answer.content == body {
@@ -1035,7 +1110,13 @@ impl Runtime {
                 data["can_continue"] = json!(true);
             }
             let reply = self
-                .generate_with_images(job, &implement(&data, max), directed(t.priority), &pictures)
+                .generate_with_images(
+                    job,
+                    &implement(&data, max),
+                    directed(t.priority),
+                    &pictures,
+                    Some(&mut session),
+                )
                 .await?;
             pictures.clear();
             add_usage(&mut usage, &reply);
@@ -1581,6 +1662,7 @@ impl Runtime {
             Assessment {
                 approve: false,
                 blocking: true,
+                suggestion: None,
                 evidence: format!("An independent rerun failed. {}", data["reproduction"]),
             }
         } else {
@@ -1590,6 +1672,12 @@ impl Runtime {
             let mut remaining = turns;
             let mut approve = true;
             let mut blocking = false;
+            let mut suggestion = None;
+            let grant = if c.risk == Risk::Routine {
+                v.suggestion_grant(t)
+            } else {
+                None
+            };
             for (i, body) in parts.into_iter().enumerate() {
                 data["change"] = json!(body);
                 if count > 1 {
@@ -1604,6 +1692,7 @@ impl Runtime {
                         review_document(&data, max)?
                     } else {
                         review_code(&data, max)?
+                            .with_suggestions(grant.filter(|_| suggestion.is_none()))
                     };
                     let mut prompt = reading.prompt.clone();
                     if count > 1 {
@@ -1615,7 +1704,7 @@ impl Runtime {
                         prompt.system.push_str(" Assess code and test behavior only. A maintainer will separately assess the rendered pixels. Do not claim to have seen them.");
                     }
                     let reply = self
-                        .generate_with_images(job, &prompt, directed(t.priority), &images)
+                        .generate_with_images(job, &prompt, directed(t.priority), &images, None)
                         .await?;
                     let Ok((mut vote, source)) = reading.decode(&reply.text) else {
                         data["review_guidance"] = json!(
@@ -1639,6 +1728,7 @@ impl Runtime {
                 let vote = observation.context("review did not add independent evidence")?;
                 approve &= vote.approve;
                 blocking |= vote.blocking;
+                suggestion = suggestion.or(vote.suggestion);
                 let mut note = vote.evidence;
                 if count > 1 {
                     truncate(&mut note, (budget / 3 / count).clamp(160, 7600 / count));
@@ -1653,6 +1743,7 @@ impl Runtime {
             Assessment {
                 approve,
                 blocking,
+                suggestion: suggestion.filter(|_| approve && !blocking),
                 evidence: notes.join("\n"),
             }
         };
@@ -1675,6 +1766,9 @@ impl Runtime {
                 approve: assessment.approve,
                 blocking: assessment.blocking,
                 evidence: receipt,
+                suggestion: assessment
+                    .suggestion
+                    .filter(|s| latest.suggestion_grant(t) == Some(s.grant.as_str())),
                 reruns,
             },
         )?;
@@ -1704,7 +1798,9 @@ impl Runtime {
             let tree = self.tree(v).await?;
             cs.compare(&tree)?;
             #[cfg(not(test))]
-            let remote = &conflux_publisher::GitHub::connect(&enrollment).await?;
+            let remote = &conflux_publisher::GitHub::connect(&enrollment)
+                .await?
+                .with_origin(v, c);
             #[cfg(test)]
             let remote = self
                 .test_publisher
@@ -1775,7 +1871,7 @@ impl Runtime {
             .find(|m| m.id == id)
             .context("missing request")?;
         let tree = self.context_tree(v).await?;
-        let guest = self.guest(job, v, None).await?;
+        let mut guest = self.guest(job, v, None).await?;
         let mut data = self.context(job, v, &msg.text, &tree, 768).await?;
         let task = &v.tasks[job.task_id()?];
         data["task"] = json!({"title":task.work.title,"criteria":task.work.criteria});
@@ -1785,7 +1881,9 @@ impl Runtime {
             data["handoff"] =
                 json!({"attempt":id,"checkpoint":attempt.artifact,"summary":attempt.checkpoint});
         }
-        let reply = self.generate(job, &assist(&data), false).await?;
+        let reply = self
+            .generate_in(&mut guest, job, &assist(&data), false)
+            .await?;
         let answer: Help = serde_json::from_str(&reply.text)?;
         guest.finish().await?;
         self.permitted(job, &self.db.view(&v.project)?)?;
@@ -1801,7 +1899,7 @@ impl Runtime {
     }
     async fn discover(self: &Arc<Self>, job: &Job, v: &View, basis: &str) -> Result<()> {
         let tree = self.context_tree(v).await?;
-        let guest = self.guest(job, v, None).await?;
+        let mut guest = self.guest(job, v, None).await?;
         let mut data = self.context(job, v, &v.spec.vision, &tree, 512).await?;
         let mut remaining = 1024;
         let titles: Vec<_> = v
@@ -1817,7 +1915,9 @@ impl Runtime {
             .take_while(|title| !title.is_empty())
             .collect();
         data["existing"] = json!(titles);
-        let reply = self.generate(job, &discover(&data), false).await?;
+        let reply = self
+            .generate_in(&mut guest, job, &discover(&data), false)
+            .await?;
         guest.finish().await?;
         let latest = self.db.view(&v.project)?;
         self.permitted(job, &latest)?;

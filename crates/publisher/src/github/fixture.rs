@@ -348,6 +348,16 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
         .get_mut("demo")
         .unwrap()
         .visibility = Visibility::Private;
+    let mut origin = Issue {
+        remote: repo.remote.clone(),
+        repository_id: "321".into(),
+        issue_id: "5000".into(),
+        number: 42,
+        labelled: true,
+        collaborator: false,
+    };
+    gh.source = Some((c.id.clone(), origin.clone()));
+    assert_eq!(gh.description(&repo, &c)?, pull_body(&c)?);
     assert!(
         gh.stage(&repo, &c, &changes)
             .await
@@ -360,6 +370,14 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
         .get_mut("demo")
         .unwrap()
         .visibility = Visibility::Public;
+    assert_eq!(
+        gh.description(&repo, &c)?,
+        format!("{}\n\nRefs #42", pull_body(&c)?)
+    );
+    origin.repository_id = "999".into();
+    gh.source = Some((c.id.clone(), origin));
+    assert_eq!(gh.description(&repo, &c)?, pull_body(&c)?);
+    gh.source = None;
     let stage = gh.stage(&repo, &c, &changes).await?;
     assert_eq!(stage.head, head);
     assert_eq!(stage.pr, 9);

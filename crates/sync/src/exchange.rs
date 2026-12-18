@@ -1,5 +1,5 @@
 //! A peer may disappear partway through an authenticated exchange. Retry
-//! once if the control stream stalls or the signed membership changes.
+//! once on a busy or interrupted control stream or a membership change.
 //! The outer session deadline covers both attempts and all artifact data.
 use super::*;
 
@@ -8,12 +8,14 @@ pub(super) const IDLE: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 enum Retry {
     Stalled,
+    Interrupted,
     PolicyChanged,
 }
 impl fmt::Display for Retry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Stalled => "peer stopped responding",
+            Self::Interrupted => "peer busy or disconnected during inventory",
             Self::PolicyChanged => "membership changed during sync",
         })
     }
@@ -33,6 +35,24 @@ impl Exchange {
         match self.idle {
             None => io.await,
             Some(duration) => match timeout(duration, io).await {
+                Ok(Err(error)) => {
+                    // Inspect the authenticated transport close, never the
+                    // text of a protocol or verification error. A denial or
+                    // malformed response must not become a new request.
+                    use iroh::endpoint::ConnectionError;
+                    match self.conn.close_reason() {
+                        Some(ConnectionError::ApplicationClosed(closed))
+                            if closed.error_code == 1u32.into()
+                                && &closed.reason[..] == b"busy" =>
+                        {
+                            Err(Retry::Interrupted.into())
+                        }
+                        Some(ConnectionError::TimedOut | ConnectionError::Reset) => {
+                            Err(Retry::Interrupted.into())
+                        }
+                        _ => Err(error),
+                    }
+                }
                 Ok(result) => result,
                 Err(_) => {
                     self.conn.close(1u32.into(), b"stalled");
@@ -97,6 +117,11 @@ impl Peer {
     ) -> Result<InventoryResult> {
         match self.exchange(a, progress, Some(idle)).await {
             Err(e) if e.is::<Retry>() => {
+                // Give occupied slots time to drain, within the original
+                // session deadline. Check the grant again after this delay.
+                if matches!(e.downcast_ref::<Retry>(), Some(Retry::Interrupted)) {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
                 // Re-resolve a signed contact if the port changed. Never
                 // redirect the retry to a different project or identity.
                 let fresh = self
@@ -158,6 +183,7 @@ impl Peer {
             summary,
             contacts,
             supports_wake,
+            activity,
         } = session
             .request(Query::Index {
                 head: ch.head(),
@@ -184,6 +210,7 @@ impl Peer {
         let current = db.charter(p)?;
         current.current().grant(&db.identity().id(), now())?;
         self.server.learn(&current, contacts)?;
+        progress.activity = ActivityHint::filtered(activity);
         // Retain a manually supplied endpoint after a successful handshake.
         // Relayed referrals expire unless the author refreshes them.
         if !self

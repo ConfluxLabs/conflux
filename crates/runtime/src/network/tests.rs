@@ -131,3 +131,43 @@ async fn overlapping_pulls_clear_status_on_cancellation_without_claiming_success
     rt.peer.as_ref().unwrap().close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn backlogged_projects_share_a_destination_and_leave_other_peers_available() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut tasks = JoinSet::new();
+    let mut queue = PullQueue::default();
+    let first = Peer::loopback(
+        Store::open(root.path().join("one"), Identity::generate())?,
+        0,
+    )
+    .await?;
+    let second = Peer::loopback(
+        Store::open(root.path().join("two"), Identity::generate())?,
+        0,
+    )
+    .await?;
+    for i in 0..64 {
+        queue.schedule(first.address(&i.to_string()));
+    }
+    queue.schedule(second.address("other"));
+    for _ in 0..PER_DEVICE {
+        let (key, address) = queue.next().unwrap();
+        assert_eq!(address.addr.id, first.address("0").addr.id);
+        let task = tasks.spawn(std::future::pending::<()>());
+        queue.running.insert(task.id(), key);
+    }
+    assert_eq!(queue.next().unwrap().1.project, "other");
+    assert!(queue.next().is_none());
+    tasks.abort_all();
+    while let Some(result) = tasks.join_next_with_id().await {
+        queue.finished(result.unwrap_err().id());
+    }
+    for i in PER_DEVICE..64 {
+        assert_eq!(queue.next().unwrap().1.project, i.to_string());
+    }
+    assert!(queue.next().is_none());
+    first.close().await?;
+    second.close().await?;
+    Ok(())
+}

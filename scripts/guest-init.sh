@@ -43,6 +43,17 @@ if [ -b /dev/vdb ]; then
         ln -s /opt/tools/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so
         ln -s "/lib/ld-musl-$(uname -m).so.1" /usr/lib/libc.so
     fi
+    # Git clients can deliberately clear their environment and use the
+    # standard absolute path. Keep their binary and libraries on the
+    # read-only tools volume even when LD_LIBRARY_PATH is absent.
+    if [ -x /opt/tools/bin/git ]; then
+        # Git invokes these built-ins by their dashed names even for a
+        # local clone between two directories on the private guest disk.
+        for entry in git git-upload-pack git-receive-pack; do
+            ln -s /opt/tools/bin/git "/usr/bin/$entry"
+        done
+        printf '%s\n' /lib /opt/tools/lib /opt/tools/lib64 /usr/lib >"/etc/ld-musl-$(uname -m).path"
+    fi
     # Keep musl and GNU search paths independent. In particular a GNU
     # extension must load the same libc as the standard Godot executable.
     if [ -d /opt/tools/gnu/usr/lib ]; then

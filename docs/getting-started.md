@@ -39,6 +39,8 @@ For planning and writing, start with a document project. A single bundled Qwen3 
 
 To [work on Conflux itself](operations.md#use-conflux-on-its-own-source), open **Create project → Import ProjectSpec → Conflux source**. Choose **Read-only checks**, **Propose a test** or **Improve scheduling**. Pick the checkout, review permissions and choose **Preview commits and access → Connect project**. [Scheduling changes](operations.md#test-core-and-scheduler-together) require an approved registry inside the private guest. The installed version remains unchanged until a separate upgrade.
 
+For [continuous development](continuous-work.md), start with **Develop Conflux** or **Develop runtime**. Submit several requests in **Projects → Continuous work**. The team can also pick up selected public GitHub issues and small improvements suggested by reviewers. Each source has its own queue limit. Changes start as proposals.
+
 ## Stay in control
 
 - **Organization → Local team coverage** shows which projects have a planner, an author and independent reviewers on this device. Check [missing roles and reserved allowances](operations.md#check-local-team-coverage) before leaving a queue unattended.
@@ -68,6 +70,8 @@ The headless daemon runs independently of the desktop. It uses native dependenci
 ## Update a preview
 
 To look for a stable release, open **Setup guide → Installation checks → Check for releases**, or run `confluxd check-release`. This makes a one-time request for public [repository](https://github.com/ConfluxLabs/conflux) and [release](https://github.com/ConfluxLabs/conflux/releases) information. GitHub receives normal connection information. Conflux includes no login, provider credentials, device identity, project data or installed version. The comparison runs locally. Source commits alone never trigger an update. A release announcement does not verify an installer. Review the release provenance and [back up the profile](operations.md#upgrade-an-existing-node) before installing an update.
+
+**Using 0.1.10?** Back up each profile and [upgrade](operations.md#upgrade-an-existing-node) all participants together before turning on continuous work. Version 0.1.11 adds signed issue requests and reviewer follow-ups that older peers cannot read. Issue polling, follow-ups and publishing each require explicit enrollment.
 
 **Using 0.1.9?** Back up each profile and upgrade the participating daemons and dashboards together. Version 0.1.10 adds signed goal and continuation records. Older peers cannot read a project after it receives those records. Your existing objectives, identities, provider limits and contribution grants keep their settings. Use **Revise** to enable continuation on an existing repository objective. New repository requests from the dashboard and CLI, and the built-in coding example, enable it by default.
 

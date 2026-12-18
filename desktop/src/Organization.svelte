@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WorkSource from './WorkSource.svelte';
   import type { Desk } from './workspace.svelte';
   import { samples, focusLabel, inFocus, elapsed, ratio, label, short, type Objective } from './client';
   import Portrait from './Portrait.svelte';
@@ -156,17 +157,20 @@
         <div class="panel-title"><h2>Objectives <small>{ws.objectives.length}</small></h2><button class="text-btn" onclick={()=>ws.navigate('Task board')}>Task board<ArrowUpRight size={14}/></button></div>
         {#each ws.objectives.slice(0,6) as o}
           {@const p=progress(o)}
+          {@const dismissed=ws.view?.dismissed?.includes(o.id)}
           <article class="objective">
             <div class="row"><Badge value={o.priority}/><span class="subtle">Revision {o.revision}</span><span class="space"></span><small>{elapsed(o.created,d.time)}</small></div>
-            <h3>{o.title}</h3>
+            <h3>{view?.origins?.[o.id]?o.title.split('\n')[0]:o.title}</h3>
+            <WorkSource {ws} objective={o.id} report/>
             <GoalProgress {ws} objective={o.id}/>
-            {#if p.total}
+            {#if dismissed}<small>Dismissed · Revise to bring this request back</small>
+            {:else if p.total}
               <div class="row"><progress max={p.total} value={p.done}></progress><small>{p.done} / {p.total}</small></div>
             {:else}<div class="row muted"><Clock3 size={14}/>Awaiting a plan</div>{/if}
             <div class="row actions">
-              {#if !o.planned}<button class="small-btn" onclick={()=>ws.open('plan',o.id)}><ListTree size={14}/>Define tasks</button>{/if}
+              {#if !o.planned&&!dismissed}<button class="small-btn" onclick={()=>ws.open('plan',o.id)}><ListTree size={14}/>Define tasks</button>{/if}
               {#if ws.manage}<button class="small-btn" onclick={()=>ws.open('steer',o.id)}><PencilLine size={13}/>Revise</button>{/if}
-              {#if o.planned}<button class="text-btn" onclick={()=>ws.navigate('Task board')}>View tasks<ChevronRight size={14}/></button>{/if}
+              {#if o.planned&&!dismissed}<button class="text-btn" onclick={()=>ws.navigate('Task board')}>View tasks<ChevronRight size={14}/></button>{/if}
             </div>
           </article>
         {:else}
@@ -191,12 +195,13 @@
       <section class="panel">
         <div class="panel-title"><h2>Workforce</h2><button class="text-btn" onclick={()=>ws.navigate('Workforce')}>See all<ArrowUpRight size={14}/></button></div>
         {#each ws.agents.slice(0,6) as [id,a]}
+          {@const remote=d.peer_work?.find(j=>j.agent===id)}
           {@const claim=ws.live.find(c=>c.agent===id)}
           {@const job=d.jobs.find(j=>j.agent===id)}
           <button class="list-item bare" onclick={()=>ws.open('agent',id)}>
             <Portrait avatar={a.profile.avatar} size={40} name={a.profile.name}/>
             <div class="grow"><strong>{ws.name(id)}</strong><small class="clip">{claim?view.tasks[claim.task]?.work.title:a.model}</small></div>
-            <Badge value={job||claim?'running':a.node!==d.device.id&&!d.peers[a.node]?.online?'offline':'idle'} text={job?.label}/>
+            <Badge value={job||claim||remote?'running':a.node!==d.device.id&&!d.peers[a.node]?.online?'offline':'idle'} text={job?.label??remote?.label}/>
           </button>
         {:else}
           <div class="empty small-empty"><UsersRound size={24}/><h3>No agents connected</h3><p>Each model chooses its own name and portrait the first time it connects through a provider on this device.</p>

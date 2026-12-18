@@ -58,6 +58,146 @@ pub fn suggested_objective(spec: &ProjectSpec) -> Option<&'static str> {
     (exercise == *spec && spec.require_pinned().is_ok()).then(|| OBJECTIVE.trim())
 }
 
+/// A daily workspace for improving scheduling, retrieval and representation.
+/// The verifier is embedded in the signed scope. A patch cannot edit the
+/// running verifier, grant itself more inputs or replace the installation.
+pub(crate) fn development() -> Result<ProjectSpec> {
+    let mut spec: ProjectSpec =
+        serde_json::from_str(include_str!("../../../examples/conflux-scheduler.json"))?;
+    spec.name = "Conflux development".into();
+    spec.vision = "Help people turn requests and public issues into verified work. Improve fair allocation, repository search and symbol selection, editing context, avatar rendering and regression coverage. Preserve authority boundaries and test existing behavior. Cover changes with a focused regression test. The installed application changes through a separate upgrade.".into();
+    let repo = &mut spec.repos[0];
+    repo.inputs.extend(
+        [
+            "crates/avatar",
+            "crates/project",
+            "crates/protocol",
+            "crates/providers/src/threads.rs",
+            "examples",
+            "scripts/check_threads.rs",
+        ]
+        .map(str::to_string),
+    );
+    repo.writable = [
+        "crates/scheduler/src/priority.rs",
+        "crates/scheduler/src/focus.rs",
+        "crates/scheduler/src/lib.rs",
+        "crates/scheduler/tests",
+        "crates/project/src/context.rs",
+        "crates/project/src/symbols.rs",
+        "crates/project/src/targets.rs",
+        "crates/project/src/window.rs",
+        "crates/project/tests",
+        "crates/avatar/src/lib.rs",
+        "crates/avatar/tests",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    spec.protected_paths = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/core",
+        "crates/protocol",
+        "crates/providers",
+        "scripts",
+        "examples",
+        "crates/avatar/Cargo.toml",
+        "crates/project/Cargo.toml",
+        "crates/project/src/self_project",
+        "crates/project/tests/snapshot.rs",
+        "crates/project/tests/props.rs",
+        "crates/scheduler/Cargo.toml",
+        "crates/scheduler/src/tests",
+    ]
+    .map(|s| format!("conflux/{s}"))
+    .to_vec();
+    spec.cargo_roots.insert(
+        "conflux/Cargo.lock".into(),
+        ["conflux-scheduler", "conflux-project", "conflux-avatar"]
+            .map(str::to_string)
+            .to_vec(),
+    );
+    spec.min_disk_mib = 2048;
+    spec.guest_requirements.memory_mib = 2048;
+    spec.guest_requirements.transfer_mib = 192;
+    spec.guest_requirements.seconds = 1200;
+    spec.checks[0].argv[3] = include_str!("self_project/check.py").into();
+    Ok(spec)
+}
+
+/// Opt-in, larger environment for changes to the application's orchestration.
+/// Reach the real runtime through its locked Linux dependency graph. Never
+/// expose writable credentials, isolation, policy, ledger or publisher code.
+pub(crate) fn runtime() -> Result<ProjectSpec> {
+    let mut spec = development()?;
+    spec.name = "Conflux runtime".into();
+    spec.vision="Improve how Conflux breaks down requests, allocates agents, retrieves context, helps stalled workers and explains team progress. Keep permissions, isolated execution, review thresholds and usage limits intact. Cover behavior with regression tests. Changes go through separate human-controlled application upgrades.".into();
+    let repo = &mut spec.repos[0];
+    repo.inputs
+        .retain(|s| s != "crates/providers/src/threads.rs");
+    repo.inputs.extend(
+        [
+            "crates/identity",
+            "crates/inference",
+            "crates/isolation",
+            "crates/providers",
+            "crates/publisher",
+            "crates/store",
+            "crates/supervision",
+            "crates/sync",
+            "crates/runtime",
+            "scripts/guest-loopback-test.py",
+            "scripts/guest-approach.gd",
+            "scripts/guest-clock.gd",
+            "scripts/guest-entry.gd",
+            "packaging/licenses",
+        ]
+        .map(str::to_string),
+    );
+    repo.writable.extend(
+        [
+            "crates/runtime/src/prompts/outline.rs",
+            "crates/runtime/src/prompts/parallel.rs",
+            "crates/runtime/src/prompts/document.rs",
+            "crates/runtime/src/prompts/portrait.rs",
+            "crates/runtime/src/dashboard/coverage.rs",
+            "crates/runtime/src/focus.rs",
+            "crates/runtime/src/coordination.rs",
+            "crates/runtime/src/workflow.rs",
+            "crates/runtime/tests",
+        ]
+        .map(str::to_string),
+    );
+    spec.protected_paths.extend(
+        [
+            "crates/identity",
+            "crates/inference",
+            "crates/isolation",
+            "crates/publisher",
+            "crates/store",
+            "crates/supervision",
+            "crates/sync",
+            "crates/runtime/Cargo.toml",
+            "crates/runtime/src/tests",
+            "crates/runtime/src/tests.rs",
+            "packaging/licenses",
+        ]
+        .map(|s| format!("conflux/{s}")),
+    );
+    spec.cargo_roots
+        .insert("conflux/Cargo.lock".into(), vec!["conflux-runtime".into()]);
+    // The frozen registry and build outputs coexist with profiles opened
+    // by the tests. Leave the daemon's normal 2 GiB free-space reserve.
+    spec.min_disk_mib = 6144;
+    spec.guest_requirements.memory_mib = 3072;
+    spec.guest_requirements.transfer_mib = 512;
+    spec.guest_requirements.seconds = 2400;
+    spec.toolchains
+        .insert("openssl-static".into(), "3.5".into());
+    spec.checks[0].argv.push("runtime".into());
+    Ok(spec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

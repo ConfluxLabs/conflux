@@ -314,7 +314,7 @@ impl Preview {
         for o in view
             .objectives
             .values()
-            .filter(|o| !o.planned && !planning.contains(&o.id))
+            .filter(|o| view.needs_plan(o) && !planning.contains(&o.id))
         {
             d.add(&policy.mix, o.priority, at.saturating_sub(o.created));
         }

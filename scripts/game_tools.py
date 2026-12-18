@@ -65,6 +65,16 @@ def debian(root,arch,packages):
                 if rel.startswith("usr/share/doc/") and rel.endswith("/copyright") and member.isfile():
                     extract(root,tar,member,"share/licenses/debian/"+key)
                     continue
+                if key == "libssl-dev":
+                    # A single, ABI-matched prefix also works with the static
+                    # musl toolchain. Keep it off the system loader's path.
+                    if rel in (lib+"libcrypto.a", lib+"libssl.a"):
+                        extract(root,tar,member,"openssl/lib/"+rel[len(lib):])
+                    elif rel.endswith(".h") and rel.startswith((
+                            "usr/include/openssl/", "usr/include/"+triple+"/openssl/")):
+                        header=rel.removeprefix("usr/include/").removeprefix(triple+"/")
+                        extract(root,tar,member,"openssl/include/"+header)
+                    continue
                 # Linux ships case-colliding netfilter headers. Neither
                 # development guests nor these graphics tools require them.
                 if rel.startswith("usr/include/linux/netfilter"):

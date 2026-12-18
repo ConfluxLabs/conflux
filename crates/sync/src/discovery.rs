@@ -109,7 +109,7 @@ impl Server {
         }
         if changed {
             self.db.set_local(&key(&ch.current().project), &known)?;
-            self.wake.notify_one();
+            self.wake.signal(&ch.current().project);
         }
         Ok(())
     }
@@ -157,10 +157,11 @@ mod tests {
         }
         let ch = db.charter(&p)?;
         let s = Server {
+            activity: Default::default(),
             loopback: None,
             custom_network: false,
             db: db.clone(),
-            wake: Arc::new(Notify::new()),
+            wake: Arc::default(),
             lookup: MemoryLookup::new(),
             slots: Arc::new(Semaphore::new(1)),
             relay: None,

@@ -332,6 +332,7 @@ async fn validated_multi_repo_feature_lands_once_after_response_loss() -> Result
         approve,
         blocking: false,
         evidence: "Checked source and consumer".into(),
+        suggestion: None,
         reruns: vec![Finding {
             check: "compatible".into(),
             proof: digest(&("review", n)),

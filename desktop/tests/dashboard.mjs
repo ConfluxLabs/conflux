@@ -138,8 +138,8 @@ try{
       releaseChecks++;
       if(releaseChecks===2)throw Error('Temporary release check failure');
       const available=releaseChecks>2;
-      return {state:available?'available':'unpublished',installed:'0.1.10',latest:available?'0.1.11':null,
-        page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.11':'')};
+      return {state:available?'available':'unpublished',installed:'0.1.11',latest:available?'0.1.12':null,
+        page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.12':'')};
     }
     if(request.op==='relocate' && moveProbe){
       assert(needsMove&&!needsUpdate&&!canDispatch);
@@ -232,7 +232,7 @@ try{
       }
     }
     if(needsUpdate&&request.op==='status'){
-      reply.upgrade={installed:'0.1.10',running:'0.1.0',older:true};
+      reply.upgrade={installed:'0.1.11',running:'0.1.0',older:true};
       reply.contribution.enabled=canDispatch;
     }
     if(request.op==='stop_local')canDispatch=false;
@@ -471,7 +471,11 @@ try{
       'project.godot','rust/shared/src/lib.rs','assets/shared/logo.svg','shared-export.json','Tools/verify_shared_export.sh']);
     const app=await makeRepo('timetable',[
       'Cargo.toml','Cargo.lock','crates/core/src/lib.rs','crates/scheduler/Cargo.toml','crates/scheduler/src/priority.rs',
-      'crates/scheduler/src/focus.rs','crates/scheduler/src/lib.rs','crates/scheduler/src/tests/history.rs']);
+      'crates/scheduler/src/focus.rs','crates/scheduler/src/lib.rs','crates/scheduler/src/tests/history.rs',
+      'crates/avatar/Cargo.toml','crates/avatar/src/lib.rs','crates/project/Cargo.toml','crates/project/src/context.rs',
+      'crates/project/src/self_project/check.py','crates/project/tests/snapshot.rs','crates/project/tests/props.rs',
+      'crates/project/src/symbols.rs','crates/project/src/targets.rs','crates/project/src/window.rs','crates/protocol/src/lib.rs',
+      'crates/providers/src/threads.rs','examples/base.txt','scripts/check_threads.rs']);
     const checkWidth=async()=>assert(await dialog().locator('.modal-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     const down=()=>dialog().locator('.modal-body').evaluate(el=>el.scrollTo(0,el.scrollHeight));
     await click('Create project');
@@ -547,7 +551,67 @@ try{
     assert.deepEqual(after.view.spec,{...state.view.spec,allowed_providers:['claude','codex','local']});
     assert(!after.enrolled&&!after.validation&&!after.jobs.length&&!after.bindings.length);
     assert.equal(Object.keys(after.accounts).length,0);
-    console.log('Reviewed two pinned checkouts, rejected a moved branch, connected a restricted self project and preserved working edits');
+    await click('Create project');
+    await click('Import ProjectSpec');
+    await click('Conflux source');
+    await click('Develop runtime');
+    await dialog().getByText(/14 Rust crates/).waitFor();
+    await click('Develop Conflux');
+    await dialog().getByText(/five Rust suites/).waitFor();
+    await click('Choose conflux checkout');
+    await click('Preview commits and access');
+    await dialog().getByText(/Allowed providers · local/).waitFor();
+    await checkWidth();
+    await save('Connect project');
+    const dev=(await rpc({op:'status'})).projects.find(p=>p.name==='Conflux development');
+    assert(dev);
+    const current=()=>rpc({op:'status',project:dev.id});
+    const project=await current();
+    assert.deepEqual(project.view.spec.cargo_roots['conflux/Cargo.lock'],['conflux-scheduler','conflux-project','conflux-avatar']);
+    assert(!project.intake.active&&!project.contribution.enabled&&!project.view.spec.publish);
+    await click('Choose sources');
+    const panel=page.locator('section.continuous');
+    const source=panel.getByLabel('Public GitHub issues');
+    assert.equal(await source.inputValue(),'');
+    const extra=panel.getByLabel('Queue optional improvements after acceptance');
+    assert(await extra.isChecked());
+    await extra.uncheck();
+    assert(await button('Preview sources').isDisabled());
+    await source.selectOption('conflux');
+    const who=panel.getByLabel('Admit open issues from');
+    assert.equal(await who.inputValue(),'labelled');
+    await who.selectOption('open');
+    await panel.getByText(/Any GitHub user/).waitFor();
+    await who.selectOption('labelled');
+    await source.selectOption('');
+    await extra.check();
+    await click('Preview sources');
+    await button('Enable continuous work').waitFor();
+    const cap=panel.getByLabel('Open objectives per source');
+    await cap.fill('9');
+    assert(!await button('Enable continuous work').count());
+    assert(await button('Preview sources').isDisabled());
+    await cap.fill('2');
+    await click('Preview sources');
+    await button('Enable continuous work').waitFor();
+    await fit();
+    await capture('continuous-work');
+    await click('Enable continuous work');
+    await panel.getByText('Review follow-ups',{exact:true}).waitFor();
+    assert(await button('Check now').isDisabled());
+    const active=await current();
+    assert(active.intake.active&&active.intake.revision&&active.intake.hold.includes('paused'));
+    assert(active.intake.settings.follow_ups&&!active.intake.settings.issues);
+    assert.equal(active.intake.settings.limit,2);
+    assert.deepEqual(active.view.spec,project.view.spec);
+    assert(!active.contribution.enabled&&!active.jobs.length&&!active.bindings.length);
+    await click('Stop intake');
+    await button('Choose sources').waitFor();
+    const off=await current();
+    assert(!off.intake.active&&!off.intake.hold&&!off.intake.settings);
+    assert.notEqual(off.intake.revision,active.intake.revision);
+    assert.equal(await readFile(join(app.dir,'Cargo.toml'),'utf8'),'This edit must stay outside the project.\n');
+    console.log('Reviewed pinned checkouts, rejected a moved branch, connected both self projects, verified continuous work consent and preserved working edits');
   }
   async function projectFocus(){
     const settings=await rpc({op:'settings'});
@@ -869,8 +933,8 @@ try{
   await dialog().getByText(/Temporary release check failure/).waitFor();
   assert.equal(await dialog().getByTitle('Copy release link').count(),0);
   await click('Check for releases');
-  await dialog().getByText('Version 0.1.11 is available.').waitFor();
-  assert.equal((await dialog().getByTitle('Copy release link').textContent()).trim(),'https://github.com/ConfluxLabs/conflux/releases/tag/v0.1.11');
+  await dialog().getByText('Version 0.1.12 is available.').waitFor();
+  assert.equal((await dialog().getByTitle('Copy release link').textContent()).trim(),'https://github.com/ConfluxLabs/conflux/releases/tag/v0.1.12');
   assert.equal(releaseChecks,3);
   assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await capture('release-check');
@@ -1466,6 +1530,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
   const pub=JSON.parse(execFileSync(binary,['--home',home,'--key-file',join(root,'key'),'publisher','show',imported.id],{cwd:root,encoding:'utf8'}));
   assert(pub.designated_here&&!pub.policy_enabled&&!pub.project_enabled&&!pub.local);
   assert.equal(pub.state,local.publication.state);
+  assert.equal(pub.route.mode,'proposal');
+  assert.deepEqual(pub.route,local.publication.route);
+  await page.getByText(/Automatic merges require an updated project specification/).first().waitFor();
   assert.equal(await button('Withdraw local publication').count(),0);
   await page.getByText('Publication settings',{exact:true}).click();
   await click('Setup guide');

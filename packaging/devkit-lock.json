@@ -394,6 +394,24 @@
         "aports": "fd05fc094264bce4fb76efc6c7f61ba4abfcb609",
         "sha256": "8e3a2e5b78069ebd1307cb092972de2f95deb0b21b866a788d1ac7d6972db43e",
         "bytes": 2529387
+      },
+      {
+        "name": "openssl-dev",
+        "version": "3.5.10-r0",
+        "license": "Apache-2.0",
+        "source": "openssl",
+        "aports": "ca300c84a591f8d66fcc58f99b6d72beb42b04c7",
+        "sha256": "cca45bccdb92c4c4d183ab18d2b4eb4413eaac4d22d41a9869c3b97cde53a493",
+        "bytes": 366026
+      },
+      {
+        "name": "openssl-libs-static",
+        "version": "3.5.10-r0",
+        "license": "Apache-2.0",
+        "source": "openssl",
+        "aports": "ca300c84a591f8d66fcc58f99b6d72beb42b04c7",
+        "sha256": "4c32e582d8f82c2ff63a9391bbe5a4110f9b904a2ea46bc67b4dd233c476d62b",
+        "bytes": 14018030
       }
     ]
   },
@@ -792,6 +810,24 @@
         "aports": "fd05fc094264bce4fb76efc6c7f61ba4abfcb609",
         "sha256": "9a45a27051991319c020abd2e4f300f01b85febd745634d9e71cdbf133363448",
         "bytes": 3418558
+      },
+      {
+        "name": "openssl-dev",
+        "version": "3.5.10-r0",
+        "license": "Apache-2.0",
+        "source": "openssl",
+        "aports": "ca300c84a591f8d66fcc58f99b6d72beb42b04c7",
+        "sha256": "ad2e54646ab989797d787f2fc768fc41d1dddb6c54127b55be0085fae5d4971d",
+        "bytes": 366037
+      },
+      {
+        "name": "openssl-libs-static",
+        "version": "3.5.10-r0",
+        "license": "Apache-2.0",
+        "source": "openssl",
+        "aports": "ca300c84a591f8d66fcc58f99b6d72beb42b04c7",
+        "sha256": "0058d3593c1ac1dbe3461f401ec21db5be3d4090e7357c852f4f56153bbdfafc",
+        "bytes": 14286693
       }
     ]
   }

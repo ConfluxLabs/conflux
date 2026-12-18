@@ -516,10 +516,23 @@ impl Runtime {
                         reasons.insert("Waiting for guidance after three work attempts".into());
                     } else if agents.is_empty() {
                         reasons.insert("Connect a worker to this project".into());
+                    } else if !agents
+                        .iter()
+                        .any(|(a, _)| t.work.can_implement(&a.capabilities))
+                    {
+                        reasons.insert(
+                            "Assign an implementation role for this work in Workforce".into(),
+                        );
                     } else {
                         let mut next = None;
                         let mut slot_holds = BTreeSet::new();
-                        for (a, cap) in &agents {
+                        // A planner or reviewer can never bid on an edit on
+                        // that role alone. Keep the actual authors' reasons
+                        // visible even when dozens of models are registered.
+                        for (a, cap) in agents
+                            .iter()
+                            .filter(|(a, _)| t.work.can_implement(&a.capabilities))
+                        {
                             let Err(why) = eligible(cap, a, t) else {
                                 let id = a.id();
                                 let until = deferred.get(&id).copied().unwrap_or(0);
@@ -730,6 +743,11 @@ impl Runtime {
             }
             hash.finalize().to_hex().to_string()
         });
+        let peer_work = selected_view
+            .as_ref()
+            .zip(selected_policy.as_ref())
+            .map(|(v, p)| coordination::Peers::read(&links, v, p).reports(v, p))
+            .unwrap_or_default();
         if let Some(v) = selected_view.as_mut() {
             let recent = self.messages(v, None, None)?;
             v.messages = recent.items;
@@ -756,6 +774,10 @@ impl Runtime {
         } else {
             Map::new()
         };
+        let intake = selected_view
+            .as_ref()
+            .map(|v| self.intake_status(v))
+            .transpose()?;
         let mut dashboard = json!({
             "compact":compact,"focus":focus,"project_focus":project_focus,"passed_checks":passed,
             "publication":publication,"validation_queue":validation_queue,"review_queue":review_queue,"pending_evidence":pending_evidence,"version":1,"release":env!("CARGO_PKG_VERSION"),"revision":self.revision(),"time":now(),"device":self.db.identity().device(),"network":self.peer.is_some(),
@@ -767,6 +789,8 @@ impl Runtime {
             "decision_count":decision_count,"decision_digest":decision_digest,
             "decision_limits":decision_limits
         });
+        dashboard["intake"] = json!(intake);
+        dashboard["peer_work"] = json!(peer_work);
         dashboard["goal_status"] = json!(goal_status);
         dashboard["resumptions"] = json!(resumptions);
         let installation = self.state.lock().installation.clone();
@@ -891,6 +915,21 @@ impl HistoryRow {
                 "Draft ready to continue · {}",
                 task(&v.attempts.get(&attempt)?.task)
             ),
+            Intake { settings, .. } => {
+                if settings.is_some() {
+                    "Confirmed continuous work".into()
+                } else {
+                    "Stopped automatic intake".into()
+                }
+            }
+            ImportIssue { issue, title, .. } => {
+                format!("Queued {}#{} · {title}", issue.remote, issue.number)
+            }
+            DismissIntake {
+                objective,
+                revision,
+            } => format!("Dismissed incoming request · {objective} revision {revision}"),
+            FollowUp { candidate: k, .. } => format!("Queued review follow-up · {}", candidate(&k)),
             Opportunity { title, .. } => format!("Proposed maintenance · {title}"),
             Plan { tasks, .. } => format!(
                 "Accepted a plan with {} {}",

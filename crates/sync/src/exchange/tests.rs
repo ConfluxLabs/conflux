@@ -10,6 +10,8 @@ const GAP: Duration = Duration::from_millis(250);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Fault {
+    Busy,
+    BusyTwice,
     Index,
     Page,
     Records,
@@ -51,6 +53,7 @@ impl Interrupted {
                         contacts: vec![],
                         summary: state.summary(),
                         supports_wake: true,
+                        activity: vec![],
                     },
                 ),
                 Query::Page { index, objects } => (Fault::Page, state.answer(index, objects)?),
@@ -89,6 +92,10 @@ impl Interrupted {
 impl ProtocolHandler for Interrupted {
     async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
         let first = self.connections.fetch_add(1, Ordering::SeqCst) == 0;
+        if (self.fault == Fault::Busy && first) || self.fault == Fault::BusyTwice {
+            conn.close(1u32.into(), b"busy");
+            return Ok(());
+        }
         if first || matches!(self.fault, Fault::Twice | Fault::RefreshTwice) {
             let _ = self.respond(conn).await;
             Ok(())
@@ -174,6 +181,11 @@ async fn exercise(fault: Fault) -> Result<()> {
             assert_eq!(count(), 1);
             assert!(a.get(&project, &proof).is_err());
         }
+        Fault::BusyTwice => {
+            assert!(run.await.is_err());
+            assert_eq!(count(), 2);
+            assert!(a.get(&project, &proof).is_err());
+        }
         Fault::RefreshTwice | Fault::RefreshBlob => {
             let error = run.await.unwrap_err();
             assert!(matches!(
@@ -211,6 +223,14 @@ async fn exercise(fault: Fault) -> Result<()> {
     }
     client.close().await?;
     router.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn occupied_peer_retries_once_without_sending_artifact_requests() -> Result<()> {
+    for stage in [Fault::Busy, Fault::BusyTwice] {
+        timeout(Duration::from_secs(8), exercise(stage)).await??;
+    }
     Ok(())
 }
 

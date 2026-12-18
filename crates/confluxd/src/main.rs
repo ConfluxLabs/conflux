@@ -5,6 +5,7 @@ mod concurrency;
 mod connect;
 mod enrollment;
 mod focus;
+mod intake;
 mod objective;
 mod recovery;
 use anyhow::{Context, Result, bail, ensure};
@@ -311,6 +312,11 @@ enum Commands {
     },
     /// Queue work. Repository objectives can resume a new draft within the same attempt budget.
     Objective(objective::Objective),
+    /// Opt in to continuous work from GitHub issues and accepted reviews.
+    Intake {
+        #[command(subcommand)]
+        action: intake::Intake,
+    },
     Configure {
         file: PathBuf,
     },
@@ -745,6 +751,7 @@ async fn main() -> Result<()> {
             json!({"op":"create","spec":project})
         }
         Commands::Objective(options) => options.request(&dir)?,
+        Commands::Intake { action } => action.request(),
         Commands::Ticket { project } => json!({"op":"ticket","project":project}),
         Commands::Pair { ticket } => json!({"op":"pair","ticket":ticket}),
         Commands::Stop => json!({"op":"stop_local"}),

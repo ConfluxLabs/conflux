@@ -112,3 +112,110 @@ async fn pinned_conflux_scheduler_runs_only_the_selected_workspace_offline() -> 
     assert_eq!(db.record_ids(&project)?, before);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "pinned source checkout, bounded registry download and a private Linux guest"]
+async fn pinned_conflux_development_checks_the_combined_sources() -> Result<()> {
+    development_suite(false).await
+}
+
+#[tokio::test]
+#[ignore = "pinned Conflux runtime source, bounded registry download and an isolated Linux build"]
+async fn pinned_conflux_runtime_checks_the_orchestration_and_its_dependencies() -> Result<()> {
+    development_suite(true).await
+}
+
+async fn development_suite(runtime: bool) -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let scratch = profile.path().join("scratch");
+    std::fs::create_dir(&scratch)?;
+    let source = std::env::var_os("CONFLUX_SELF_CHECKOUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .canonicalize()?;
+    let preview = conflux_project::CheckoutRequest {
+        preset: if runtime {
+            conflux_project::Preset::ConfluxRuntime
+        } else {
+            conflux_project::Preset::ConfluxDevelopment
+        },
+        roots: Map::from([("conflux".into(), source.clone())]),
+        hosted_providers: Default::default(),
+        allowed_model_licenses: None,
+        name: None,
+    }
+    .preview()
+    .await?;
+    let spec = preview.spec;
+    let db = Store::open(profile.path().join("db"), Identity::generate())?;
+    let rt = Runtime::new(db.clone(), profile.path().into(), None)?;
+    let p = db.create(spec.clone())?;
+    let mut assignment = Assignment::new(spec.clone());
+    assignment.roots.insert("conflux".into(), source);
+    let mut vm = environment(&scratch)?;
+    vm.limits.cores = spec.guest_requirements.cores;
+    vm.limits.memory_mib = spec.guest_requirements.memory_mib;
+    vm.limits.disk_mib = spec.min_disk_mib.try_into()?;
+    vm.limits.seconds = spec.guest_requirements.seconds;
+    vm.limits.transfer_mib = spec.guest_requirements.transfer_mib;
+    vm.require_compatible(&spec)?;
+    rt.configure(Settings {
+        vm: Some(vm.clone()),
+        projects: Map::from([(p.clone(), assignment)]),
+        ..Default::default()
+    })?;
+    let v = rt.access(&p)?;
+    let locks = &spec.dependencies;
+    let preview = rt.inspect_cargo(&v, locks).await?;
+    let packages = preview["plan"]["packages"].as_array().unwrap();
+    if runtime {
+        assert!(!packages.is_empty() && packages.len() < 850);
+        for name in ["iroh", "rusqlite", "openssl-sys"] {
+            assert!(packages.iter().any(|p| p["name"] == name), "missing {name}");
+        }
+        assert!(!packages.iter().any(|p| p["name"] == "tauri"));
+    } else {
+        assert!(!packages.is_empty() && packages.len() < 220);
+        assert!(
+            !packages
+                .iter()
+                .any(|p| matches!(p["name"].as_str(), Some("iroh" | "tauri" | "rusqlite")))
+        );
+    }
+    let id = preview["id"].as_str().unwrap();
+    let layer = rt
+        .prepare_cargo(&v, locks, id, if runtime { 256 } else { 96 })
+        .await?;
+    println!("{} packages, {} bytes", packages.len(), layer["downloaded"]);
+    assert_eq!(rt.prepare_cargo(&v, locks, id, 0).await?["downloaded"], 0);
+    let tree = rt.tree(&v).await?;
+    let mut guest =
+        conflux_isolation::Session::for_tree(&vm, CancellationToken::new(), &tree).await?;
+    rt.materialize(&mut guest, &v, &tree).await?;
+    let report = guest.reports(&spec, "development").await?.pop().unwrap();
+    println!("{} {}", report.stdout, report.stderr);
+    guest.finish().await?;
+    report.verify(&spec, "development")?;
+    assert_eq!(report.status, 0);
+    if runtime {
+        for proof in [
+            "Conflux development 14 crates",
+            "test result: ok.",
+            "Passed workspace checks for",
+            "supervision, sync, runtime",
+        ] {
+            ensure!(report.stdout.contains(proof), "missing {proof}");
+        }
+    } else {
+        for proof in [
+            "Conflux development 5 crates",
+            "every_part_is_reproducible ... ok",
+            "bounded_exploration_and_eligibility ... ok",
+            "connected_scopes_are_local_and_bound_to_reviewable_changes ... ok",
+        ] {
+            assert!(report.stdout.contains(proof), "missing {proof}");
+        }
+    }
+    assert!(std::fs::read_dir(scratch)?.next().is_none());
+    Ok(())
+}

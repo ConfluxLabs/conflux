@@ -20,6 +20,24 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 
 ## Exercised paths
 
+### Continuous work
+
+In 0.1.11 the main Rust workspace passed 291 default tests outside the desktop. The desktop passed both standard tests on macOS, plus an opt-in upgrade from a paused 0.1.10 node. The script suite passed 76 tests. Headless dashboard tests covered checkout consent, issue sources, publication readiness, uncommitted edits, resource controls and restart. The Mac and an emulated x86-64 Linux peer agreed on 36 decisions after 12 rounds, 24 restarts, 144 dropped packets and a 100-second clock offset. The slowest measured recovery took 1.64 seconds. This checks the protocol with two builds on one machine.
+
+A failed trial on an intermediate build exposed two problems. A one-file edit omitted the issue's example, and generation continued after the guest expired. One-file edits now receive a bounded, untrusted reference. Two 12-second guest trials confirmed that a stalled provider stopped on guest expiry. The synthetic account released the unused reservation before dispatch and retained the unresolved charge after dispatch. The expired guest could not start another request.
+
+A 0.1.10 endurance run completed 29 development rounds and 58 independent approvals before a lost peer connection interrupted pairing for round 30. Version 0.1.11 coalesces notifications by project, limits background pulls to two per destination, and can reconnect once after a transient busy response during inventory. A [36-project run](peer-trial.md#check-many-projects-on-the-same-computers) with three local daemons and six forced restarts converged on 72 decisions within 2.07 seconds of the last write. Separate tests exercise the retry limit, policy changes, denied requests and interrupted artifacts.
+
+An anonymous read of the public Conflux issue feed returned zero open entries. Test fixtures supply issues for the admission, correction and publication exercises. No public repository is changed by those tests.
+
+Four local CPU models worked from a remote-free copy of [Conflux 430522e](https://github.com/ConfluxLabs/conflux/commit/430522ee26aa77fab1f538e8f64ec36d97e595d0). A test issue entered the signed queue. The author added a thread-budget regression test. A validator and two independent reviewers each reproduced the result in a fresh Linux guest, including all four seeded faults. A temporary Git publisher merged once, lost the reply, then reconciled the receipt on all three peers. The run took 1,350 seconds including CPU and memory pauses. After fixing the issue context and guest cancellation, a repeat on a pinned 0.1.11 source snapshot passed the first draft, three independent executions and two approvals, and recovered the same lost-reply scenario in 882 seconds. Both runs left the source checkout unchanged. The timings include different system loads. These trials cover one scoped task on a single Mac with loopback peers.
+
+A separate three-peer test uses scripted model responses to exercise the [continuous workflow](continuous-work.md) repeatedly. A bad first change failed validation. Its correction passed independent review, landed once and survived a lost merge reply. The reviewer’s nonblocking suggestion then became a single verified task. The next direct request kept both earlier changes. All three peers agreed on three successive Git revisions with no outstanding import or repeated suggestion. This run took 406 seconds on one Mac using a disposable Git remote. It exercises the decision and recovery logic without depending on a model to propose a particular suggestion.
+
+The **Develop Conflux** preset fetched 134 packages (24,868,633 bytes) and passed its five-crate check in 52 seconds. The **Develop runtime** preset ran 14 Rust crates from a pinned 0.1.11 source snapshot inside a private ARM Linux guest. Preparation fetched 578 packages (134,828,514 bytes) against the lockfile. Offline Cargo ran 271 passing tests, with 58 opt-in tests ignored and no failures. The guest had 3,405 MiB free after the run. The check took 221 seconds including preparation. This preset covers the orchestration runtime and its dependencies. It excludes the desktop and heavy inference worker.
+
+### 0.1.10 release checks
+
 In the 0.1.10 preview on Apple Silicon, **276 default Rust tests** passed with **52 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Seventy-five Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
 
 | Workflow | Observed result | Limits of this check |
@@ -219,7 +237,7 @@ For the following examples, set `BIN` to the installed program directory, `CONFL
 ```sh
 cargo test --locked -p conflux-isolation --test protection -- --ignored --nocapture
 cargo test --locked -p conflux-isolation --test appliance -- --include-ignored --test-threads=1 --skip actual_tool_layer --skip actual_pilot_source_transfer
-cargo test --locked -p conflux-runtime --lib -- --include-ignored --test-threads=1 --skip pinned_crate_is_cached --skip broad_planning_probe --skip reviewer_challenge --skip model_driven_publication
+cargo test --locked -p conflux-runtime --lib -- --include-ignored --test-threads=1 --skip pinned_crate_is_cached --skip pinned_conflux --skip broad_planning_probe --skip reviewer_challenge --skip model_driven_publication
 cargo test --locked -p conflux-inference --lib benchmark_and_interrupt -- --ignored --nocapture
 cargo test --locked -p conflux-inference --lib worker_stops_on_controller_loss -- --ignored --nocapture
 ```
@@ -237,7 +255,7 @@ python3 -B scripts/verify_parallel.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM
 python3 -B scripts/verify_parallel.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS" --interrupt
 ```
 
-To exercise the complete publication path with the offline local team, run `CONFLUX_PUBLICATION_WEIGHTS="$WEIGHTS" cargo test --release --locked -p conflux-runtime --lib model_driven_publication -- --ignored --nocapture` with the private VM and CPU worker settings above. It uses a temporary bare Git repository. The publisher used by this test is compiled only in test builds. Verify GitHub separately with an authorized protected repository.
+To exercise the complete publication path with the offline local team, run `CONFLUX_PUBLICATION_WEIGHTS="$WEIGHTS" cargo test --release --locked -p conflux-runtime --lib -- --exact tests::publication::model_driven_publication --ignored --nocapture` with the private VM and CPU worker settings above. It uses a temporary bare Git repository. The publisher used by this test is compiled only in test builds. Verify GitHub separately with an authorized protected repository.
 
 To repeat the ten-objective, one-slot scheduling exercise, set the same private VM variables and run `cargo test --locked --release -p conflux-runtime --lib urgent_implementation_survives -- --ignored --test-threads=1 --nocapture`. The fixture checks the first three selections. The workflow stays in proposal mode and the scripted worker never grants itself a review.
 
@@ -390,6 +408,24 @@ Run `cargo test --locked -p conflux-store --test decisions --test organization`.
 In a lexical retrieval fixture, one relevant decision competed with 160 matching project messages. Ranking all records before filtering returned no decision. Filtering to eligible signed notes before the 128-hit limit retrieved the expected record, returned no text under an eight-byte budget and preserved the regular project search. The test uses the bundled SQLCipher engine. This case measures retrieval of one known record.
 
 ### Self-project rehearsal
+
+Use the [continuous work](continuous-work.md) presets for real development. For these isolated tests, export the guest and model paths described [above](#choose-a-quiet-test-window). Set `CONFLUX_SELF_CHECKOUT` to the absolute path of a committed Conflux checkout. Run each exercise separately so model loading and guest compilation do not compete for memory.
+
+The scripted trial uses three daemons, private guests and a local Git publisher. It introduces an incorrect first draft, drops a merge reply and verifies the next two accepted changes on the same enrollment. The model-driven trial uses a synthetic public issue and the regression exercise on a remote-free copy of the selected commit. It requires an offline team in `CONFLUX_PUBLICATION_WEIGHTS` and a revision where `crates/providers/tests/thread_budget.rs` is absent. Neither trial opens an issue or publishes to a hosted repository.
+
+```sh
+export CONFLUX_SELF_CHECKOUT="$PWD"
+export CONFLUX_PUBLICATION_WEIGHTS="$WEIGHTS"
+cargo test --locked --release -p conflux-runtime --lib automatic_issue_is_planned -- --ignored --nocapture
+cargo test --locked --release -p conflux-runtime --lib model_driven_publication_from_an_issue -- --ignored --nocapture
+```
+
+The development presets have separate opt-in baseline checks. These allow up to 96 MiB and 256 MiB of lockfile-pinned registry downloads respectively. Run the larger test with the current OpenSSL development image. The guest has only a loopback network and runs the selected Cargo workspace offline.
+
+```sh
+cargo test --locked --release -p conflux-runtime --lib pinned_conflux_development -- --ignored --nocapture
+cargo test --locked --release -p conflux-runtime --lib pinned_conflux_runtime -- --ignored --nocapture
+```
 
 To [run the core and scheduler tests](operations.md#test-core-and-scheduler-together), use a committed checkout and a current Rust guest with the C compiler. The following opt-in check allows up to 64 MiB of public registry traffic in its private test profile. The first rehearsal reached the pinned hash library and stopped on a missing C compiler. The rebuilt guest compiled that library with its original settings. No change to Conflux's repository manifests or compiler features was needed.
 

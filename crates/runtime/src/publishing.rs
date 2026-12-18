@@ -25,7 +25,69 @@ impl Runtime {
                 "stale":c.epoch!=view.epoch || !view.winner(&c.task).is_some_and(|w|w.id==c.id)
             })
         });
+        // Distinguish an approved policy from a usable publication route.
+        // Only the designated device can inspect its local enrollment. Never
+        // infer that a remote peer has credentials or that live checks pass.
+        let (mode, label, detail) = if outstanding
+            .as_ref()
+            .is_some_and(|entry| entry["stale"] == true)
+        {
+            (
+                "reconcile",
+                "Check publication",
+                "Reconcile the staged changes and current branch tips before publishing more work.",
+            )
+        } else if !view.spec.publish {
+            (
+                "proposal",
+                "Proposals only",
+                "Commit approved patches through your normal workflow and verify the commits in Reviews. Automatic merges require an updated project specification, owner policy and publisher enrollment.",
+            )
+        } else if !policy.allow_publish {
+            (
+                "policy",
+                "Owner approval needed",
+                "The owner must authorize the designated publisher in the signed project policy before it can merge reviewed changes.",
+            )
+        } else if view.paused {
+            (
+                "paused",
+                "Publication paused",
+                "The project is paused. Review outstanding changes before resuming.",
+            )
+        } else if !here {
+            (
+                "delegated",
+                "Peer publisher",
+                "The designated peer checks its own GitHub App grant and repository protections. Confirm progress through signed publication receipts.",
+            )
+        } else if !enrolled {
+            (
+                "scope",
+                "Review project access",
+                "Review and enroll the current project specification on this publisher before inspecting a GitHub App grant.",
+            )
+        } else if !valid {
+            (
+                "grant",
+                "Publisher setup needed",
+                "Inspect the repository permissions, branch protections and GitHub App enrollment on this computer. A current local grant is required to merge.",
+            )
+        } else if !settings.contribution.enabled {
+            (
+                "paused",
+                "Publication paused",
+                "Contributions on the publisher are paused. Resume local work when ready.",
+            )
+        } else {
+            (
+                "enrolled",
+                "Publisher enrolled",
+                "Approved changes go to the local publisher. Each merge still needs up-to-date evidence, a matching branch and passing repository checks.",
+            )
+        };
         json!({"publisher":policy.publisher,"project":view.project,"owner":policy.owner,"node":node,
+            "route":{"mode":mode,"label":label,"detail":detail},
             "spec":digest(&view.spec),"state":view.publisher_state(policy),"epoch":view.epoch,
             "project_enabled":view.spec.publish,"policy_enabled":policy.allow_publish,
             "paused":view.paused,"designated_here":here,"enrolled":enrolled,"local":local,
@@ -242,11 +304,25 @@ mod tests {
                     == true,
             )
         };
+        let route = |settings: Settings| -> Result<Value> {
+            Ok(rt.publication_info(&db.view(&p)?, db.charter(&p)?.current(), &settings)["route"]["mode"].clone())
+        };
         assert!(valid()?);
+        let mut preview = rt.settings();
+        preview.contribution.enabled = false;
+        assert_eq!(route(preview.clone())?, "paused");
+        preview.contribution.enabled = true;
+        assert_eq!(route(preview.clone())?, "enrolled");
+        preview.projects.get_mut(&p).unwrap().publication = None;
+        assert_eq!(route(preview.clone())?, "grant");
+        preview.projects.clear();
+        assert_eq!(route(preview)?, "scope");
         sign(false)?;
         assert!(!valid()?);
+        assert_eq!(route(rt.settings())?, "policy");
         sign(true)?;
         assert!(!valid()?);
+        assert_eq!(route(rt.settings())?, "grant");
         let mut forged = rt.settings();
         forged.projects.get_mut(&p).unwrap().publication_epoch = Some(db.view(&p)?.epoch);
         assert!(rt.configure(forged).is_err());

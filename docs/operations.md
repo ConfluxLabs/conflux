@@ -46,7 +46,7 @@ For a desktop omit `--headless`. For an NVIDIA worker add `--backend cuda`. CPU 
 
 ### Upgrade an existing node
 
-Versions 0.1.1 through 0.1.10 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
+Versions 0.1.1 through 0.1.11 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
 
 On the first open of an older database the daemon creates a private encrypted file named `before-v4-<id>.conflux-db` next to the database. It uses the device’s existing recovery key. The daemon checks the file and saves it before changing the schema. Leave room for one database copy. A failed copy stops migration. **Control center → Backup and recovery** shows the filename, size and date while the file remains in place. New installations and recovery checks do not create this copy. An on-device copy cannot protect against losing the device. Keep the verified off-device backup and the separate key.
 
@@ -429,6 +429,8 @@ Pinning changes the project for all peers. It leaves the task open, invalidates 
 
 ## Use Conflux on its own source
 
+For ongoing development, use [Continuous work on Conflux](continuous-work.md). It covers direct requests, GitHub issue selection, optional improvements from reviewers, the two development scopes and the steps from approved patches to publication.
+
 A Conflux development project works against a committed Git revision. A running installation has a separate lifecycle. Closing an issue or accepting a patch leaves the daemon, dashboard and next launch unchanged. A folder with no commits needs an owner-approved Git baseline before import.
 
 In **Create project → Import ProjectSpec → Conflux source**, choose the job. Select the Git checkout, review **Provider permissions** and **Project model licenses**, then choose **Preview commits and access**. The review binds the exact local paths, branches, commits, scope, checks and permissions. If a branch moves, repeat the preview. **Connect project** records the selected commits and local checkout assignments. It grants no validation, model, sharing or publishing permission on this device.
@@ -442,7 +444,7 @@ confluxd connect-project conflux-checks --checkout "conflux=$PWD"
 confluxd connect-project conflux-checks --checkout "conflux=$PWD" --expected "$REVIEWED"
 ```
 
-Other presets are `conflux-regression`, `conflux-scheduling`, `game-exports` and `game-pilot`. The [templates](../examples/) use all-zero placeholders so a fresh clone can stand on its own. Conflux refuses to create a project with missing pins.
+Other presets are `conflux-development`, `conflux-runtime`, `conflux-regression`, `conflux-scheduling`, `game-exports` and `game-pilot`. The [templates](../examples/) use all-zero placeholders so a fresh clone can stand on its own. Conflux refuses to create a project with missing pins.
 
 To ask the team for a real test proposal, use a **separate project**.
 

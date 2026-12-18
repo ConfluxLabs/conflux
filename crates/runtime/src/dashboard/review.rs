@@ -199,8 +199,8 @@ impl ReviewContext<'_> {
             "Temporary retry delay"
         } else if cap.funding.is_none() {
             "Insufficient authorized allowance"
-        } else if workflow::review_full(self.jobs, &c.id) {
-            "Two reviews already in progress"
+        } else if workflow::review_full(self.jobs, &c.id, c.reviews_needed()) {
+            "Required reviews already in progress"
         } else {
             slot.as_deref().unwrap_or("Queued for review")
         };
@@ -215,11 +215,6 @@ impl ReviewContext<'_> {
         let split = c.risk == Risk::Routine
             && c.reviews.len() == 2
             && c.reviews.values().filter(|vote| vote.approve).count() == 1;
-        let target: usize = if split || c.risk != Risk::Routine {
-            3
-        } else {
-            2
-        };
         let mut families = c
             .reviews
             .values()
@@ -253,7 +248,7 @@ impl ReviewContext<'_> {
             families.insert(&a.family);
         }
         let need_family = c.risk != Risk::Routine && families.len() < 2;
-        let remaining = target.saturating_sub(c.reviews.len()).max(1);
+        let remaining = c.reviews_needed();
         let eligible = remote + local.len();
         local.truncate(8);
         ReviewQueue {

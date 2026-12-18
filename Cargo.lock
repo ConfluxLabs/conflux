@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-avatar"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "conflux-core",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "blake3",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-desktop"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "conflux-protocol",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-guest"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-identity"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-inference"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "conflux-core",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-isolation"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-project"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-protocol"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-providers"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-publisher"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-runtime"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1086,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-scheduler"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-store"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1119,14 +1119,14 @@ dependencies = [
 
 [[package]]
 name = "conflux-supervision"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "conflux-sync"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "confluxd"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "blake3",

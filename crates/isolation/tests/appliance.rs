@@ -168,6 +168,14 @@ async fn actual_development_tools() -> Result<()> {
 git init --quiet --template= -b main
 git add Cargo.toml
 git diff --cached --name-only | grep -x Cargo.toml
+(
+  export PATH=/usr/bin:/bin
+  unset LD_LIBRARY_PATH
+  git -c user.name=Conflux -c user.email=guest@example.invalid commit -qm baseline
+  git clone --quiet --no-local --bare . "$HOME/isolated.git"
+  git push --quiet "$HOME/isolated.git" HEAD:refs/heads/candidate
+  test "$(git rev-parse HEAD)" = "$(git --git-dir="$HOME/isolated.git" rev-parse refs/heads/candidate)"
+)
 make --version | head -1
 python3 -c 'import sqlite3, json, hashlib, ssl, sys; print(sys.version); assert sys.version_info[:2]==(3,12)'
 rustc -V
