@@ -172,8 +172,15 @@ git diff --cached --name-only | grep -x Cargo.toml
   export PATH=/usr/bin:/bin
   unset LD_LIBRARY_PATH
   git -c user.name=Conflux -c user.email=guest@example.invalid commit -qm baseline
-  git clone --quiet --no-local --bare . "$HOME/isolated.git"
-  git push --quiet "$HOME/isolated.git" HEAD:refs/heads/candidate
+  # Ordinary guest commands have no Git transports enabled. Exercise the
+  # upload/receive helpers only between these two disposable in-guest trees.
+  test "${GIT_ALLOW_PROTOCOL-unset}" = ""
+  if git clone --quiet --template= --no-local --bare . "$HOME/blocked.git" 2>"$HOME/refusal"; then
+    exit 1
+  fi
+  grep -F "transport 'file' not allowed" "$HOME/refusal"
+  GIT_ALLOW_PROTOCOL=file git clone --quiet --template= --no-local --bare . "$HOME/isolated.git"
+  GIT_ALLOW_PROTOCOL=file git push --quiet "$HOME/isolated.git" HEAD:refs/heads/candidate
   test "$(git rev-parse HEAD)" = "$(git --git-dir="$HOME/isolated.git" rev-parse refs/heads/candidate)"
 )
 make --version | head -1
