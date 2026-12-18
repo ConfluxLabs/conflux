@@ -20,7 +20,7 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 
 ## Exercised paths
 
-In the 0.1.8 preview on Apple Silicon, **244 default Rust tests** passed with **50 opt-in tests** skipped. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Sixty-six Python tests passed. These results describe the source preview. Hardware and live-service requirements below remain open.
+In the 0.1.8 preview on Apple Silicon, **244 default Rust tests** passed with **50 opt-in tests** skipped. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Sixty-nine Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
 
 | Workflow | Observed result | Limits of this check |
 | --- | --- | --- |

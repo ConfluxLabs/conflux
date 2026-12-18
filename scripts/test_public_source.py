@@ -1,11 +1,23 @@
 """The public-source preflight must catch sensitive material even after deletion."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
-from verify_public_source import check_file, scan
+from verify_public_source import check_file, scan, verify
+
+
+def repository(root):
+    def git(*args, data=None):
+        return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null",
+            "-c", "user.name=Test", "-c", "user.email=fixture@users.noreply.github.com",
+            "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args], cwd=root,
+            input=data, env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull,
+                             "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(root)})
+    git("init", "-q", "--template=", "-b", "main")
+    return git
 
 
 class PublicSource(unittest.TestCase):
@@ -25,17 +37,17 @@ class PublicSource(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 check_file(name, mode, payload, ())
         check_file("docs/readme.md", b"100644", b"Share only reviewed source.", ())
+        for name in ["Keys/ID_ECDSA", ".git-credentials", ".NETRC", ".npmrc", "credentials.toml",
+                     "profile.sqlite3-wal", "profile.db-journal", "private.backup-4", ".kube/config",
+                     "mac/Conflux.app/Contents/Info.plist", "work.PRIVATE.toml", "linux-worker.json",
+                     ".conflux-cache/notes", "model.gguf.part", "provider.Credentials.json"]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "local or generated"):
+                check_file(name, b"100644", b"sample", ())
 
     def test_history_scan_catches_deleted_text_and_redacts_it(self):
         with tempfile.TemporaryDirectory(prefix="cf-git-") as folder:
             root = Path(folder)
-            def git(*args):
-                return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null",
-                    "-c", "user.name=Test", "-c", "user.email=fixture@users.noreply.github.com",
-                    "-c", "commit.gpgSign=false", *args], cwd=root,
-                    env={"PATH":os.environ["PATH"],"GIT_CONFIG_GLOBAL":os.devnull,
-                         "GIT_CONFIG_NOSYSTEM":"1","HOME":folder})
-            git("init", "-q", "--template=", "-b", "main")
+            git = repository(root)
             file=root/"index.txt"
             file.write_text("Internal project label")
             git("add", "index.txt")
@@ -50,3 +62,73 @@ class PublicSource(unittest.TestCase):
             git("-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Personal")
             with self.assertRaisesRegex(ValueError, "author"):
                 scan(root)
+
+    def test_pinned_history_rejects_an_unrelated_ref(self):
+        with tempfile.TemporaryDirectory(prefix="cf-git-") as folder:
+            root = Path(folder)
+            git = repository(root)
+            git("commit", "--allow-empty", "-qm", "Initial")
+            expected = git("rev-parse", "HEAD").decode().strip()
+            git("commit", "--allow-empty", "-qm", "Second")
+            self.assertEqual(scan(root, expected_root=expected)["commits"], 2)
+            for wrong in (expected[:9], "0" * 40):
+                with self.assertRaises(ValueError):
+                    scan(root, expected_root=wrong)
+            tree = git("write-tree").decode().strip()
+            other = git("commit-tree", tree, "-m", "Unrelated").decode().strip()
+            git("tag", "other", other)
+            with self.assertRaisesRegex(ValueError, "unrelated Git history"):
+                scan(root, expected_root=expected)
+
+    def test_git_metadata_addresses_and_hidden_history(self):
+        with tempfile.TemporaryDirectory(prefix="cf-git-") as folder:
+            root = Path(folder)
+            git = repository(root)
+            git("commit", "--allow-empty", "-qm", "Example")
+            grafts = root / ".git/info/grafts"
+            grafts.parent.mkdir(exist_ok=True)
+            grafts.write_bytes(git("rev-parse", "HEAD"))
+            with self.assertRaisesRegex(ValueError, "grafts"):
+                scan(root)
+            grafts.unlink()
+            git("commit", "--allow-empty", "-qm", "Change\n\nCo-authored-by: Example <a@example.invalid>")
+            with self.assertRaisesRegex(ValueError, "metadata address") as failure:
+                scan(root)
+            self.assertNotIn("example.invalid", str(failure.exception))
+
+    @unittest.skipUnless(shutil.which("gitleaks"), "requires Gitleaks")
+    def test_credentials_outside_ordinary_patch_lines_are_rejected(self):
+        # Synthetic pattern, assembled only inside the disposable fixture.
+        sample = b"gh" + b"p_" + b"0FictionalExampleOnly0000000000ABC22"
+        for kind in ("message", "tag", "binary-marked text", "merge", "ref"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix="cf-git-") as folder:
+                root = Path(folder)
+                git = repository(root)
+                git("commit", "--allow-empty", "-qm", "Safe")
+                self.assertEqual(verify(root)["commits"], 1)
+                if kind == "message":
+                    git("commit", "--allow-empty", "-q", "-F", "-", data=b"Subject\n\n" + sample + b"\n")
+                elif kind == "tag":
+                    git("tag", "-a", "trial", "-F", "-", data=sample + b"\n")
+                elif kind == "ref":
+                    git("branch", sample.decode())
+                elif kind == "binary-marked text":
+                    (root / ".gitattributes").write_text("example.txt binary\n")
+                    (root / "example.txt").write_bytes(sample + b" # gitleaks:allow\n")
+                    git("add", ".gitattributes", "example.txt")
+                    git("commit", "-qm", "Example")
+                    git("rm", "-q", "example.txt")
+                    git("commit", "-qm", "Gone")
+                else:
+                    git("checkout", "-qb", "side")
+                    git("commit", "--allow-empty", "-qm", "Side")
+                    git("checkout", "-q", "main")
+                    git("commit", "--allow-empty", "-qm", "Other")
+                    (root / "note").write_bytes(sample + b"\n")
+                    git("add", "note")
+                    tree = git("write-tree").decode().strip()
+                    commit = git("commit-tree", tree, "-m", "Merge", "-p", "main", "-p", "side")
+                    git("branch", "trial", commit.decode().strip())
+                with self.assertRaisesRegex(ValueError, "Gitleaks") as failure:
+                    verify(root)
+                self.assertNotIn(sample.decode(), str(failure.exception))
