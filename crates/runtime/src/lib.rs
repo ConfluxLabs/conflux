@@ -452,7 +452,14 @@ impl Runtime {
                     let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
                     Err(reason)
                 }
-                reply = &mut request => reply,
+                reply = &mut request => {
+                    // Preserve a provider-initiated interruption as a pause.
+                    // Only expiry above is local to the workspace attempt.
+                    if cancel.is_cancelled() {
+                        job.token.cancel();
+                    }
+                    reply
+                },
             }
         } else {
             provider
