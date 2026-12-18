@@ -1,0 +1,59 @@
+"""A headless UI check never inherits a live model or download grant."""
+import contextlib
+import io
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from verify_dashboard import options, environment
+
+
+class DashboardScope(unittest.TestCase):
+    def setup_env(self, *extra):
+        args = options(["--binary", "/fixture/confluxd", "--cache", "/fixture/cache", *extra])
+        return environment(args, Path("/fixture/temporary"), args.cache)
+
+    def test_default_excludes_real_accounts_downloads_and_activity_flags(self):
+        with patch.dict(os.environ, {"CONFLUX_TEST_LOCAL_TEAM":"1", "CONFLUX_TEST_WHILE_ACTIVE":"1",
+                                    "CONFLUX_TEST_REGISTRY_MIB":"64", "CONFLUX_HOME":"/private",
+                                    "SSH_AUTH_SOCK":"private", "CODEX_HOME":"private"}):
+            env = self.setup_env()
+        self.assertEqual(env["HOME"], "/fixture/temporary")
+        self.assertFalse(set(env) & {"SSH_AUTH_SOCK", "CODEX_HOME", "CONFLUX_HOME"})
+        self.assertEqual([k for k in env if k.startswith("CONFLUX_TEST_")], ["CONFLUX_TEST_CPU_BROWSER"])
+
+    def test_simulated_faults_never_enable_execution_or_remote_services(self):
+        env = self.setup_env("--scenario", "safeguards")
+        flags = {key.removeprefix("CONFLUX_TEST_") for key in env if key.startswith("CONFLUX_TEST_")}
+        self.assertEqual(flags, {"CPU_BROWSER", "LIMITS", "HOST_LIMITS", "UPGRADE", "RELOCATION",
+                                 "VALIDATION", "ACCESS", "SHARE"})
+        for grant in ("--while-active", "--prepare-registry"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.setup_env("--scenario", "safeguards", grant)
+
+    def test_focus_uses_only_an_offline_daemon_and_disposable_projects(self):
+        for action in ("focus", "connect"):
+            env = self.setup_env("--scenario", action)
+            self.assertEqual({k for k in env if k.startswith("CONFLUX_TEST_")},
+                             {"CONFLUX_TEST_CPU_BROWSER", "CONFLUX_TEST_" + action.upper()})
+
+    def test_ollama_never_defaults_to_a_personal_library_or_an_unpinned_tag(self):
+        args = ("--ollama-library", "/fixture/models", "--ollama-tag", "test:chat", "--approved-sha256", "a"*64)
+        for extra in (args, ("--scenario", "ollama"), ("--scenario", "ollama", *args[:-1], "invalid")):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.setup_env(*extra)
+        with patch.dict(os.environ, {"OLLAMA_MODELS": "/private", "CONFLUX_TEST_SHA": "f"*64}):
+            env = self.setup_env("--scenario", "ollama", *args)
+        self.assertNotIn("OLLAMA_MODELS", env)
+        self.assertEqual(env["CONFLUX_TEST_SHA"], "a"*64)
+        self.assertEqual(env["CONFLUX_TEST_OLLAMA"], "/fixture/models")
+
+    def test_generation_and_download_are_separate(self):
+        for scenario, grant in [("scheduler","--while-active"), ("coding","--prepare-registry")]:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.setup_env("--scenario", scenario, grant)
+        self.assertNotIn("CONFLUX_TEST_REGISTRY_MIB", self.setup_env("--scenario","scheduler"))
+        self.assertNotIn("CONFLUX_TEST_WHILE_ACTIVE", self.setup_env("--scenario","coding"))
+        self.assertEqual(self.setup_env("--scenario","scheduler","--prepare-registry")["CONFLUX_TEST_REGISTRY_MIB"], "64")
+        self.assertEqual(self.setup_env("--scenario","coding","--while-active")["CONFLUX_TEST_WHILE_ACTIVE"], "1")

@@ -1,0 +1,10 @@
+[Unit]
+Description=Conflux guest launcher socket
+[Socket]
+ListenStream=/run/conflux-guest.sock
+Accept=yes
+SocketGroup=conflux
+SocketMode=0660
+MaxConnections=8
+[Install]
+WantedBy=sockets.target

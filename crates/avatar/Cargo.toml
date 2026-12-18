@@ -1,0 +1,10 @@
+[package]
+name = "conflux-avatar"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+conflux-core.workspace = true
+anyhow.workspace = true
+resvg = { version="0.51", default-features=false }

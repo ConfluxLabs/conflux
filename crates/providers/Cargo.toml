@@ -1,0 +1,26 @@
+[package]
+name = "conflux-providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+conflux-core.workspace = true
+conflux-identity.workspace = true
+conflux-inference.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+tempfile.workspace = true
+
+[dev-dependencies]
+http = "1"

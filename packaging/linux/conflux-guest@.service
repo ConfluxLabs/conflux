@@ -1,0 +1,16 @@
+[Unit]
+Description=Conflux isolated guest launcher
+[Service]
+ExecStart=/usr/local/libexec/conflux/conflux-vm --socket-service
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+Group=root
+PrivateTmp=true
+ProtectHome=true
+KillMode=control-group
+RuntimeMaxSec=21700
+Delegate=cpu memory pids
+UMask=0077
+LimitCORE=0

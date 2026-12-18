@@ -1,0 +1,636 @@
+//! Direct, authenticated anti-entropy with private gossip hints. A gossip
+//! message is never trusted as an event, command, contact or claim.
+use anyhow::{Context, Result, bail, ensure};
+use conflux_core::{Id, Map, now, valid_hash};
+use conflux_identity::{Charter, Record, decode, encode};
+use conflux_store::Store;
+use futures_lite::StreamExt;
+use iroh::{
+    Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey,
+    address_lookup::memory::MemoryLookup,
+    endpoint::{BindOpts, Connection, presets},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use iroh_blobs::{
+    Hash,
+    get::fsm,
+    protocol::{GetRequest, Request as BlobRequest},
+    provider::{self, StreamPair, events::EventSender},
+    store::mem::MemStore,
+};
+use iroh_gossip::{Event as Hint, Gossip, GossipSender, TopicId};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex, Notify, Semaphore},
+    time::timeout,
+};
+
+mod discovery;
+mod exchange;
+mod inventory;
+use discovery::Card;
+use inventory::{Inventory, Summary};
+const ALPN: &[u8] = b"conflux/event-log/2";
+const PACKET_LIMIT: usize = 16 * 1024 * 1024;
+const SESSION_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Request {
+    project: Id,
+    query: Query,
+}
+#[derive(Debug, Serialize, Deserialize)]
+enum Query {
+    Index {
+        head: Id,
+        contact: Box<Card>,
+        known: Map<u64>,
+    },
+    Wake,
+    Page {
+        index: usize,
+        objects: bool,
+    },
+    Records {
+        ids: Vec<Id>,
+    },
+    Blob {
+        id: Id,
+        remaining: u64,
+    },
+}
+#[derive(Debug, Serialize, Deserialize)]
+enum Answer {
+    Index {
+        policy: Option<Charter>,
+        summary: Summary,
+        contacts: Vec<Card>,
+        #[serde(default)]
+        supports_wake: bool,
+    },
+    Acknowledged,
+    EventPage(Vec<Id>),
+    ObjectPage(Vec<(Id, u64)>),
+    Records(Vec<Record>),
+    Blob {
+        hash: Hash,
+        bytes: u64,
+    },
+    Deferred,
+    Denied,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Progress {
+    /// Recovered a stalled control exchange before any artifact transfer.
+    #[serde(default)]
+    pub reconnected: bool,
+    pub events: usize,
+    pub objects: usize,
+    pub bytes: u64,
+    pub changed: bool,
+    pub event_pages: usize,
+    pub object_pages: usize,
+    pub deferred: usize,
+    pub deferred_bytes: u64,
+    #[serde(default)]
+    pub largest_deferred: u64,
+}
+impl Progress {
+    fn defer(&mut self, bytes: u64) {
+        self.deferred += 1;
+        self.deferred_bytes = self.deferred_bytes.saturating_add(bytes);
+        self.largest_deferred = self.largest_deferred.max(bytes);
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Address {
+    pub project: Id,
+    pub addr: EndpointAddr,
+}
+impl Address {
+    pub fn to_ticket(&self) -> Result<String> {
+        Ok(encode(&serde_json::to_vec(self)?))
+    }
+    pub fn from_ticket(s: &str) -> Result<Self> {
+        ensure!(s.len() < 16384, "invalid contact");
+        Ok(serde_json::from_slice(&decode(s)?)?)
+    }
+}
+
+fn member(c: &Charter, endpoint: &str) -> bool {
+    c.current()
+        .grants
+        .values()
+        .any(|g| g.device.endpoint == endpoint && g.active(now()))
+}
+fn contact_key(project: &str) -> Id {
+    format!("contacts/{project}")
+}
+
+#[derive(Clone)]
+struct Server {
+    db: Store,
+    wake: Arc<Notify>,
+    lookup: MemoryLookup,
+    slots: Arc<Semaphore>,
+    relay: Option<RelayUrl>,
+    loopback: Option<std::net::SocketAddr>,
+    custom_network: bool,
+    peer_lock: Arc<std::sync::Mutex<()>>,
+}
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Conflux sync protocol")
+    }
+}
+impl Server {
+    fn save_peer(&self, a: &Address) -> Result<()> {
+        let _guard = self
+            .peer_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("contact book unavailable"))?;
+        let ch = self.db.charter(&a.project)?;
+        let peer = a.addr.id.to_string();
+        ensure!(
+            member(&ch, &peer) && self.db.identity().device().endpoint != peer,
+            "endpoint lacks an active grant"
+        );
+        self.validate_address(&a.addr)?;
+        let key = contact_key(&a.project);
+        let mut addresses: Map<EndpointAddr> = self.db.local(&key)?.unwrap_or_default();
+        if addresses.get(&peer) != Some(&a.addr) {
+            self.lookup.add_endpoint_info(a.addr.clone());
+            addresses.insert(peer, a.addr.clone());
+            self.db.set_local(&key, &addresses)?;
+            self.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    async fn serve(&self, conn: &Connection) -> Result<()> {
+        let other = conn.remote_id().to_string();
+        let mut sent = 0u64;
+        let mut inventory: Option<Inventory> = None;
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let req: Request = serde_json::from_slice(&recv.read_to_end(64 * 1024).await?)?;
+            let p = &req.project;
+            let ch = self.db.charter(p)?;
+            let mut blob = None;
+            let active =
+                member(&ch, &other) && ch.current().grant(&self.db.identity().id(), now()).is_ok();
+            let answer = if active {
+                match req.query {
+                    Query::Index {
+                        head,
+                        contact,
+                        known,
+                    } => {
+                        ensure!(
+                            contact.value.addr.id == conn.remote_id()
+                                && contact.value.project == *p,
+                            "contact mismatch"
+                        );
+                        let author = contact.value.author.clone();
+                        self.learn(&ch, vec![*contact])?;
+                        let contacts = self.referrals(&ch, &author, known)?;
+                        let state = Inventory::new(&self.db, p, ch.head())?;
+                        let summary = state.summary();
+                        inventory = Some(state);
+                        Answer::Index {
+                            policy: (head != ch.head()).then_some(ch),
+                            summary,
+                            contacts,
+                            supports_wake: true,
+                        }
+                    }
+                    Query::Wake => {
+                        let state = inventory.as_ref().context("request an inventory first")?;
+                        ensure!(
+                            state.project == *p && state.policy == ch.head(),
+                            "stale inventory"
+                        );
+                        self.wake.notify_one();
+                        Answer::Acknowledged
+                    }
+                    Query::Page { index, objects } => {
+                        let state = inventory.as_ref().context("request an inventory first")?;
+                        ensure!(
+                            state.project == *p && state.policy == ch.head(),
+                            "stale inventory"
+                        );
+                        state.answer(index, objects)?
+                    }
+                    Query::Records { ids } => {
+                        ensure!(
+                            ids.len() <= 16 && ids.iter().all(|s| valid_hash(s)),
+                            "invalid event page"
+                        );
+                        Answer::Records(self.db.records(p, &ids)?)
+                    }
+                    Query::Blob { id, remaining } => {
+                        let state = inventory.as_ref().context("request an inventory first")?;
+                        ensure!(
+                            valid_hash(&id) && state.project == *p && state.policy == ch.head(),
+                            "stale inventory"
+                        );
+                        let bytes = state.object_len(&id).context("unreferenced object")?;
+                        if bytes > remaining.min((512 * 1024 * 1024u64).saturating_sub(sent)) {
+                            Answer::Deferred
+                        } else {
+                            let data = self.db.packet(p, &id)?;
+                            ensure!(data.len() as u64 == bytes, "object changed during transfer");
+                            sent += bytes;
+                            // Only the authorized ciphertext is visible on the next BAO stream.
+                            let temp = MemStore::new();
+                            let tag = temp.add_bytes(data).await?;
+                            let hash = tag.hash;
+                            blob = Some((temp, tag));
+                            Answer::Blob { hash, bytes }
+                        }
+                    }
+                }
+            } else if let Query::Index { head, .. } = &req.query
+                && let Some(notice) = ch.revocation(&other, head)
+            {
+                Answer::Index {
+                    policy: Some(notice),
+                    summary: Summary::default(),
+                    contacts: vec![],
+                    supports_wake: false,
+                }
+            } else {
+                Answer::Denied
+            };
+            let data = serde_json::to_vec(&answer)?;
+            ensure!(data.len() <= PACKET_LIMIT, "manifest too large");
+            send.write_all(&data).await?;
+            send.finish()?;
+            if let Some((temp, tag)) = blob {
+                let mut pair = StreamPair::accept(conn, EventSender::DEFAULT).await?;
+                let BlobRequest::Get(request) = pair.read_request().await? else {
+                    bail!("expected blob GET")
+                };
+                ensure!(
+                    request == GetRequest::blob(tag.hash) && member(&self.db.charter(p)?, &other),
+                    "unexpected object or expired grant"
+                );
+                provider::handle_get(pair, (*temp).clone(), request).await?;
+            }
+        }
+        Ok(())
+    }
+}
+impl ProtocolHandler for Server {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        let Ok(_permit) = self.slots.clone().try_acquire_owned() else {
+            connection.close(1u32.into(), b"busy");
+            return Ok(());
+        };
+        if let Ok(Err(e)) = timeout(SESSION_LIMIT, self.serve(&connection)).await {
+            tracing::debug!("sync closed: {e}");
+        }
+        connection.close(0u32.into(), b"closed");
+        Ok(())
+    }
+}
+
+struct Subscription {
+    policy: Id,
+    sender: GossipSender,
+    listener: tokio::task::JoinHandle<()>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+pub struct Peer {
+    router: Router,
+    server: Server,
+    gossip: Gossip,
+    topics: Mutex<BTreeMap<Id, Subscription>>,
+}
+impl Peer {
+    pub async fn bind(db: Store, port: u16, relay: Option<RelayUrl>) -> Result<Self> {
+        Self::listen(db, port, relay, false).await
+    }
+    /// Keep local interoperability rehearsals on the loopback interface.
+    /// Use a separate history of UDP ports from a normal online service.
+    pub async fn loopback(db: Store, port: u16) -> Result<Self> {
+        Self::listen(db, port, None, true).await
+    }
+    pub fn loopback_only(&self) -> bool {
+        self.server.loopback.is_some()
+    }
+    pub fn custom_network(&self) -> bool {
+        self.server.custom_network
+    }
+    async fn listen(
+        db: Store,
+        port: u16,
+        relay: Option<RelayUrl>,
+        loopback_only: bool,
+    ) -> Result<Self> {
+        let lookup = MemoryLookup::new();
+        let mode = if let Some(url) = relay.clone() {
+            ensure!(
+                url.to_string().starts_with("https://"),
+                "only HTTPS relays are supported"
+            );
+            RelayMode::Custom(url.into())
+        } else {
+            RelayMode::Disabled
+        };
+        let secret = SecretKey::from_bytes(&db.identity().transport());
+        // A restart of every peer must not invalidate all the saved tickets.
+        // An explicitly supplied port is mandatory. Otherwise reuse both of
+        // the last bound UDP ports, with an ephemeral fallback on collision.
+        let sockets = if loopback_only {
+            "network/loopback-ports"
+        } else {
+            "network/udp-ports"
+        };
+        let preferred: (u16, u16) = if port == 0 {
+            db.local(sockets)?.unwrap_or_default()
+        } else {
+            (port, port)
+        };
+        let bind = |v4, v6| -> Result<_> {
+            let builder = Endpoint::builder(presets::Minimal)
+                .secret_key(secret.clone())
+                .relay_mode(mode.clone())
+                .address_lookup(lookup.clone())
+                .clear_ip_transports()
+                .bind_addr(std::net::SocketAddrV4::new(
+                    if loopback_only {
+                        std::net::Ipv4Addr::LOCALHOST
+                    } else {
+                        std::net::Ipv4Addr::UNSPECIFIED
+                    },
+                    v4,
+                ))?;
+            let builder = if loopback_only {
+                builder
+            } else {
+                builder.bind_addr_with_opts(
+                    std::net::SocketAddrV6::new(std::net::Ipv6Addr::UNSPECIFIED, v6, 0, 0),
+                    BindOpts::default().set_is_required(false),
+                )?
+            };
+            Ok(builder.bind())
+        };
+        let endpoint = match bind(preferred.0, preferred.1)?.await {
+            Err(_) if port == 0 && preferred.0 != 0 => bind(0, 0)?.await?,
+            result => result?,
+        };
+        if port == 0 {
+            let bound = endpoint.bound_sockets();
+            let v4 = bound
+                .iter()
+                .find(|a| a.is_ipv4())
+                .context("no listening IPv4 socket")?
+                .port();
+            let v6 = bound
+                .iter()
+                .find(|a| a.is_ipv6())
+                .map_or(0, std::net::SocketAddr::port);
+            if (v4, v6) != preferred {
+                db.set_local(sockets, &(v4, v6))?;
+            }
+        }
+        ensure!(
+            endpoint.id().to_string() == db.identity().device().endpoint,
+            "endpoint key binding failed"
+        );
+        let gossip = Gossip::builder().spawn(endpoint.clone());
+        let loopback = if loopback_only {
+            let bound = endpoint.bound_sockets();
+            ensure!(
+                bound.len() == 1 && bound[0].ip().is_loopback(),
+                "expected only a loopback listener"
+            );
+            Some(bound[0])
+        } else {
+            None
+        };
+        let server = Server {
+            db,
+            lookup,
+            custom_network: loopback_only || relay.is_some() || port != 0,
+            loopback,
+            relay,
+            wake: Arc::new(Notify::new()),
+            slots: Arc::new(Semaphore::new(8)),
+            peer_lock: Arc::new(std::sync::Mutex::new(())),
+        };
+        let router = Router::builder(endpoint)
+            .accept(ALPN, server.clone())
+            .accept(iroh_gossip::ALPN, gossip.clone())
+            .spawn();
+        Ok(Self {
+            router,
+            server,
+            gossip,
+            topics: Mutex::new(BTreeMap::new()),
+        })
+    }
+    pub fn addr(&self) -> EndpointAddr {
+        let addr = self.router.endpoint().addr();
+        if let Some(socket) = self.server.loopback {
+            EndpointAddr::new(addr.id).with_ip_addr(socket)
+        } else {
+            addr
+        }
+    }
+    pub fn address(&self, project: &str) -> Address {
+        Address {
+            project: project.to_string(),
+            addr: self.addr(),
+        }
+    }
+    pub fn check_contact(&self, a: &Address) -> Result<()> {
+        self.server.validate_address(&a.addr)
+    }
+    pub fn pair(&self, a: &Address) -> Result<()> {
+        self.server.save_peer(a)
+    }
+    pub fn contacts(&self, project: &str) -> Result<Vec<Address>> {
+        let mut addresses: Map<EndpointAddr> = self
+            .server
+            .db
+            .local(&contact_key(project))?
+            .unwrap_or_default();
+        let c = self.server.db.charter(project)?;
+        c.current().grant(&self.server.db.identity().id(), now())?;
+        for card in self.server.cards(&c)?.into_values() {
+            addresses.insert(card.value.addr.id.to_string(), card.value.addr);
+        }
+        Ok(addresses
+            .into_iter()
+            .filter(|(k, addr)| member(&c, k) && self.server.validate_address(addr).is_ok())
+            .map(|(_, addr)| Address {
+                project: project.into(),
+                addr,
+            })
+            .collect())
+    }
+    pub async fn notified(&self) {
+        self.server.wake.notified().await
+    }
+    pub async fn subscribe(&self, p: &str) -> Result<()> {
+        let ch = self.server.db.charter(p)?;
+        let mut topics = self.topics.lock().await;
+        if let Err(e) = ch.current().grant(&self.server.db.identity().id(), now()) {
+            topics.remove(p);
+            return Err(e);
+        }
+        let contacts = self.contacts(p)?;
+        let mut peer_ids = vec![];
+        for a in contacts {
+            peer_ids.push(a.addr.id);
+            self.server.lookup.add_endpoint_info(a.addr);
+        }
+        if let Some(topic) = topics.get(p)
+            && topic.policy == ch.head()
+            && !topic.listener.is_finished()
+            && (peer_ids.is_empty() || topic.sender.join_peers(peer_ids.clone()).await.is_ok())
+        {
+            return Ok(());
+        }
+        topics.remove(p);
+        let keys = ch.keys(self.server.db.identity())?;
+        let topic = TopicId::from_bytes(blake3::derive_key(
+            "dev.conflux/gossip/v1",
+            keys.last().unwrap(),
+        ));
+        let (tx, mut rx) = self.gossip.subscribe(topic, peer_ids).await?.split();
+        let wake = self.server.wake.clone();
+        let task = tokio::spawn(async move {
+            while let Some(Ok(hint)) = rx.next().await {
+                // A new neighbor or dropped notification can both mean
+                // signed records predate this connection. Fetch an inventory.
+                match hint {
+                    Hint::NeighborUp(_) | Hint::Lagged => wake.notify_one(),
+                    Hint::Received(m) if m.content.len() == 32 => wake.notify_one(),
+                    _ => {}
+                }
+            }
+        });
+        topics.insert(
+            p.to_string(),
+            Subscription {
+                policy: ch.head(),
+                sender: tx,
+                listener: task,
+            },
+        );
+        Ok(())
+    }
+    pub async fn announce(&self, p: &str, hash: &str) -> Result<()> {
+        // A grant may expire or rotate between subscribe and announce.
+        // A stale topic must not receive new activity hints.
+        let tx = {
+            let mut topics = self.topics.lock().await;
+            let ch = self.server.db.charter(p)?;
+            if let Err(e) = ch.current().grant(&self.server.db.identity().id(), now()) {
+                topics.remove(p);
+                return Err(e);
+            }
+            if topics.get(p).is_some_and(|topic| topic.policy != ch.head()) {
+                topics.remove(p);
+                bail!("gossip policy changed");
+            }
+            topics.get(p).map(|topic| topic.sender.clone())
+        };
+        if let Some(tx) = tx {
+            // Revision counters overlap across nodes and start over on restart.
+            // Gossip suppresses identical payloads, so never reuse the counter as a message ID.
+            let hint = blake3::keyed_hash(&conflux_identity::random_key(), hash.as_bytes());
+            tx.broadcast(hint.as_bytes().to_vec().into()).await?;
+        }
+        Ok(())
+    }
+    pub async fn pull(&self, address: &Address) -> Result<Progress> {
+        self.pull_limited(address, 512 * 1024 * 1024).await
+    }
+    pub async fn pull_limited(&self, address: &Address, max_bytes: u64) -> Result<Progress> {
+        timeout(
+            SESSION_LIMIT,
+            self.pull_inner(address, max_bytes, exchange::IDLE),
+        )
+        .await
+        .context("peer timeout")?
+    }
+    async fn pull_inner(&self, a: &Address, max_bytes: u64, idle: Duration) -> Result<Progress> {
+        let db = &self.server.db;
+        let p = &a.project;
+        let mut progress = Progress::default();
+        let (session, needed) = self.inventory(a, &mut progress, idle).await?;
+        for (id, advertised) in &needed {
+            let remaining = max_bytes
+                .min(512 * 1024 * 1024)
+                .saturating_sub(progress.bytes)
+                .min(db.cache_remaining()?);
+            if remaining < *advertised {
+                progress.defer(*advertised);
+                continue;
+            }
+            let (hash, bytes) = match session
+                .request(Query::Blob {
+                    id: id.clone(),
+                    remaining,
+                })
+                .await?
+            {
+                Answer::Deferred => {
+                    progress.defer(*advertised);
+                    continue;
+                }
+                Answer::Blob { hash, bytes } => (hash, bytes),
+                _ => bail!("object denied"),
+            };
+            ensure!(
+                (48..=128 * 1024 * 1024 + 48).contains(&bytes)
+                    && bytes == *advertised
+                    && bytes <= remaining,
+                "invalid object size"
+            );
+            // Inspect the BAO stream length before allocating. A peer may lie
+            // about the length on the independent inventory stream.
+            let request = fsm::start(
+                session.conn.clone(),
+                GetRequest::blob(hash),
+                Default::default(),
+            );
+            let fsm::ConnectedNext::StartRoot(root) = request.next().await?.next().await? else {
+                bail!("missing root")
+            };
+            let (content, length) = root.next().next().await?;
+            ensure!(length == bytes, "unexpected BAO stream length");
+            let (end, packet) = content.concatenate_into_vec().await?;
+            let fsm::EndBlobNext::Closing(done) = end.next() else {
+                bail!("unexpected BAO child")
+            };
+            done.next().await?;
+            ensure!(packet.len() as u64 == bytes, "object length mismatch");
+            db.accept_packet(p, id, &packet)?;
+            progress.objects += 1;
+            progress.bytes += bytes;
+        }
+        session.conn.close(0u32.into(), b"synced");
+        progress.changed |= progress.events + progress.objects > 0;
+        Ok(progress)
+    }
+    pub async fn close(&self) -> Result<()> {
+        self.topics.lock().await.clear();
+        self.router.shutdown().await?;
+        Ok(())
+    }
+}

@@ -1,0 +1,114 @@
+use super::*;
+
+fn scheduler() -> Result<ProjectSpec> {
+    let mut spec: ProjectSpec =
+        serde_json::from_str(include_str!("../../../../examples/conflux-scheduler.json"))?;
+    assert!(spec.require_pinned().is_err());
+    spec.repos[0].revision = "c".repeat(40);
+    spec.require_pinned()?;
+    Ok(spec)
+}
+
+#[tokio::test]
+async fn selected_workspace_packages_block_checks_until_prepared_on_this_node() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("db"), Identity::generate())?;
+    let rt = Runtime::new(db.clone(), dir.path().into(), None)?;
+    let spec = scheduler()?;
+    let project = db.create(spec.clone())?;
+    let v = db.view(&project)?;
+    let mut assignment = Assignment::new(spec);
+    assignment
+        .roots
+        .insert("conflux".into(), dir.path().to_owned());
+    rt.configure(Settings {
+        projects: Map::from([(project.clone(), assignment)]),
+        ..Default::default()
+    })?;
+    let detail = rt.cargo_problem(&v)?.unwrap();
+    assert!(detail.contains("Prepare Rust dependencies"));
+    assert_eq!(rt.dashboard(Some(&project))?["cargo_problem"], detail);
+    assert_eq!(rt.start_baseline(&v).unwrap_err().to_string(), detail);
+    assert!(rt.state.lock().jobs.is_empty());
+    let other = db.create(ProjectSpec::observe("Draft", "Write a proposal"))?;
+    assert!(rt.cargo_problem(&db.view(&other)?)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "pinned Conflux checkout, bounded public registry download and a private Rust guest"]
+async fn pinned_conflux_scheduler_runs_only_the_selected_workspace_offline() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let scratch = profile.path().join("scratch");
+    std::fs::create_dir(&scratch)?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let db = Store::open(profile.path().join("db"), Identity::generate())?;
+    let rt = Runtime::new(db.clone(), profile.path().into(), None)?;
+    let mut spec = scheduler()?;
+    spec.repos[0].revision = conflux_project::inspect(&source).await?.revision;
+    let project = db.create(spec.clone())?;
+    let before = db.record_ids(&project)?;
+    let mut a = Assignment::new(spec.clone());
+    a.roots.insert("conflux".into(), source);
+    let mut vm = environment(&scratch)?;
+    vm.limits.cores = 2;
+    vm.limits.memory_mib = 2048;
+    vm.limits.disk_mib = 1536;
+    vm.limits.seconds = 900;
+    vm.limits.transfer_mib = 128;
+    vm.require_compatible(&spec)?;
+    rt.configure(Settings {
+        vm: Some(vm.clone()),
+        projects: Map::from([(project.clone(), a)]),
+        ..Default::default()
+    })?;
+    let v = db.view(&project)?;
+    let locks = &spec.dependencies;
+    assert!(rt.cargo_problem(&v)?.is_some());
+    let plan = rt.inspect_cargo(&v, locks).await?;
+    let packages = plan["plan"]["packages"].as_array().unwrap();
+    assert!(!packages.is_empty() && packages.len() < 100);
+    assert!(
+        !packages
+            .iter()
+            .any(|p| matches!(p["name"].as_str(), Some("iroh" | "tauri" | "tokio")))
+    );
+    assert_eq!(plan["cached"], 0);
+    let id = plan["id"].as_str().unwrap();
+    assert!(rt.prepare_cargo(&v, locks, id, 0).await.is_err());
+    assert!(rt.prepare_cargo(&v, locks, "obsolete", 64).await.is_err());
+    let result = rt.prepare_cargo(&v, locks, id, 64).await?;
+    println!(
+        "{} packages downloaded in {} bytes",
+        packages.len(),
+        result["downloaded"]
+    );
+    assert!((1..=64 * 1048576).contains(&result["downloaded"].as_u64().unwrap()));
+    assert_eq!(rt.prepare_cargo(&v, locks, id, 0).await?["downloaded"], 0);
+    assert!(rt.cargo_problem(&v)?.is_none());
+    let tree = rt.tree(&v).await?;
+    let mut guest =
+        conflux_isolation::Session::for_tree(&vm, CancellationToken::new(), &tree).await?;
+    rt.materialize(&mut guest, &v, &tree).await?;
+    let report = guest.reports(&spec, "scheduler").await?.pop().unwrap();
+    println!("{} {}", report.stdout, report.stderr);
+    guest.finish().await?;
+    report.verify(&spec, "scheduler")?;
+    for proof in [
+        "punctuation_is_not_a_result ... ok",
+        "unspecified_guest_minima_do_not_change_prior_signed_records ... ok",
+        "graph_rejects_cycles_and_missing_dependencies ... ok",
+        "bounded_exploration_and_eligibility ... ok",
+        "permission_names_cannot_authorize_development ... ok",
+        "account_pressure_is_local_and_never_overrides_grants ... ok",
+    ] {
+        assert!(report.stdout.contains(proof), "missing {proof}");
+    }
+    rt.remove_cargo(&project, id)?;
+    assert!(rt.cargo_problem(&v)?.is_some());
+    assert_eq!(db.package_usage()?, 0);
+    assert_eq!(db.record_ids(&project)?, before);
+    Ok(())
+}
