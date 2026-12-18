@@ -30,7 +30,37 @@ async fn immutable_and_selective() -> Result<()> {
     fs::create_dir(root.join("src"))?;
     fs::create_dir(root.join("src/managed"))?;
     fs::write(root.join("src/managed/one"), "managed")?;
-    fs::write(root.join("src/.env"), "sensitive")?;
+    let private = [
+        "src/.env",
+        "src/Lab.private.json",
+        "src/.conflux-preview/profile",
+        "src/.kube/config",
+        "src/.docker/config.json",
+        "src/organization.sqlite-shm",
+        "src/id_ed25519_sk",
+        "src/.DS_Store",
+        "src/credentials.toml",
+        "src/.cache/platform_credentials.json",
+        "src/team.recovery",
+        "src/access.keychain",
+        "src/team.conflux-db",
+        "src/developer.mobileprovision",
+        "src/game-preview.json",
+    ];
+    for path in private {
+        let dst = root.join(path);
+        fs::create_dir_all(dst.parent().unwrap())?;
+        fs::write(dst, "sensitive")?;
+    }
+    // Ordinary code with similar words is still eligible.
+    for path in [
+        "src/credentials.rs",
+        "src/recovery.rs",
+        "src/secrets_test.rs",
+        "src/config.json",
+    ] {
+        assert!(!sensitive(path));
+    }
     fs::write(root.join("src/main.rs"), "fn train() {}\n")?;
     fs::write(root.join("unrelated"), "private")?;
     std::os::unix::fs::symlink("/etc", root.join("symlink"))?;
@@ -66,16 +96,15 @@ async fn immutable_and_selective() -> Result<()> {
             remove: false,
         }],
     };
-    for path in [
+    for path in private.into_iter().chain([
         "../x",
-        "src/.env",
         "src/.git/config",
         "unrelated",
         "src/managed/one",
         "src/AGENTS.md",
         "src/.github/workflows/build.yml",
         "src/main.rs/child",
-    ] {
+    ]) {
         assert!(
             ChangeSet::create(&tree, "t", proposal(path)).is_err(),
             "{path}"

@@ -23,14 +23,16 @@ ARTWORK = {
     "docs/images/conflux-network.png": "95b462d0c4c1cb4e0e4997a102b64be2b54310a538d651b84545e8ea2c654544",
 }
 BLOCKED_DIRS = {".git", "node_modules", "target", ".ssh", ".aws", ".gnupg", "profiles",
-                "keychain", ".conflux", "__pycache__", "backups", ".kube", ".docker"}
+                "keychain", ".conflux", "__pycache__", "backups", ".kube", ".docker", "secrets"}
 BLOCKED_SUFFIXES = {".log", ".sock", ".patch", ".db", ".key", ".pem", ".p12", ".pfx", ".seed",
                     ".keychain", ".gguf", ".safetensors", ".ext4", ".raw", ".img", ".bundle",
                     ".backup", ".dmg", ".sqlite", ".sqlite3", ".conflux-db", ".zip", ".tar", ".gz",
                     ".tgz", ".zst", ".bin", ".onnx", ".ggml", ".qcow2", ".secrets", ".recovery",
-                    ".age", ".mobileprovision", ".keystore", ".keychain-db", ".profdata", ".profraw"}
+                    ".age", ".mobileprovision", ".keystore", ".keychain-db", ".profdata", ".profraw",
+                    ".jks", ".kdbx", ".recovery-key"}
 BLOCKED_NAMES = {".ds_store", "tools.lock", "pilot.json", "game-preview.json", "linux-worker.json",
-                 ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.toml"}
+                 ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.toml",
+                 "secrets.json", "secrets.toml", "auth.json"}
 BLOCKED_ENDINGS = (".preview.json", ".private.json", ".private.toml", ".local.json",
                    "credentials.json", ".db-journal", ".db-shm", ".db-wal")
 SENSITIVE_PATH = re.compile(rb"(?i)(?:/(?:Users|home|Volumes)/[^/\s]+/|[a-z]:\\users\\[^\\]+\\|/private[/]tmp/[^/\s]+/)")

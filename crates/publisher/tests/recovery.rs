@@ -198,6 +198,7 @@ async fn validated_multi_repo_feature_lands_once_after_response_loss() -> Result
             name.into(),
             Protection {
                 repository_id: i as u64 + 1,
+                visibility: conflux_publisher::Visibility::Private,
                 remote: remote.clone(),
                 branch: "main".into(),
                 checks: Map::from([("verified".into(), 17)]),

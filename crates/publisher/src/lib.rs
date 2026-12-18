@@ -9,10 +9,23 @@ use serde_json::{Value, json};
 mod github;
 pub use github::*;
 
+/// A repository ID survives a GitHub visibility change. Older enrollments
+/// carry no approval to publish to a public or organization-wide audience.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    #[default]
+    Private,
+    Internal,
+    Public,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Protection {
     pub repository_id: u64,
+    #[serde(default)]
+    pub visibility: Visibility,
     pub remote: String,
     pub branch: String,
     /// Exact GitHub check name -> GitHub App ID. A matching label from a

@@ -218,6 +218,7 @@ mod tests {
                     remote: "local/demo".into(),
                     branch: "main".into(),
                     repository_id: 4,
+                    visibility: conflux_publisher::Visibility::Private,
                     checks: Map::from([("test".into(), 5)]),
                 },
             )]),

@@ -42,12 +42,14 @@
         <small>App {info.local.app_id} · Installation {info.local.installation_id} · Expires {new Date(info.local.expires*1000).toLocaleString()}</small>
         {#each Object.values(info.local.repositories) as repo}
           <div><strong>{repo.remote} · {repo.branch}</strong>
+            <div class="line"><small>Approved visibility</small><Badge value={repo.visibility==='public'?'permission':'draft'} text={repo.visibility??'private'}/></div>
+            {#if repo.visibility==='public'}<small>Anyone can read staged changes, even before a merge.</small>{/if}
             {#each Object.entries(repo.checks) as [check,app]}
               <div class="line"><code>{check}</code><small>App {app}</small></div>
             {/each}
           </div>
         {/each}
-        <p>Each merge requires valid evidence and fresh branch checks. A local grant cannot guarantee that GitHub will accept a merge.</p>
+        <p>Conflux checks the approved visibility before each write. Each merge requires valid evidence and fresh branch checks. A local grant cannot guarantee that GitHub will accept a merge.</p>
         {#if confirm}
           <div class="hint amber">Stop publication on this device. This leaves the credential, existing pull requests, completed merges and all other grants intact.</div>
         {/if}
@@ -55,7 +57,7 @@
           {confirm?'Confirm withdrawal':'Withdraw local publication'}
         </button>
       {:else if info.designated_here}
-        <p>To enable publication, use the administrative client on this computer. Inspect the project, GitHub App and required checks first.</p>
+        <p>To enable publication, use the administrative client on this computer. Inspect the project, repository visibility, GitHub App and required checks first.</p>
         <code>confluxd publisher show {project}</code>
       {/if}
     </div>

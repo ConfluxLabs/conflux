@@ -226,6 +226,7 @@ pub(super) fn enroll(
             r.name.clone(),
             Protection {
                 repository_id: 1,
+                visibility: conflux_publisher::Visibility::Private,
                 remote: r.remote.clone(),
                 branch: r.branch.clone(),
                 checks: Map::from([("private-vm".into(), 1)]),

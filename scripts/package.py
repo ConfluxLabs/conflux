@@ -159,7 +159,7 @@ def notices(src, data, arch=ARCH):
         "scripts/fleet_soak.py", "scripts/soak.py",
         "scripts/test_fleet.py", "scripts/team_trial.py", "scripts/team_series.py",
         "scripts/verify_team_results.py", "scripts/verify_scale.py", "scripts/verify_peer_restart.py",
-        "scripts/verify_backlog.py", "scripts/verify_ollama.py",
+        "scripts/verify_backlog.py", "scripts/verify_ollama.py", "scripts/verify_public_source.py",
         "examples/game-pilot.json", "examples/game-exports.json", "examples/conflux.json",
         "examples/conflux-regression.json", "examples/conflux-regression.txt", "examples/conflux-scheduler.json",
         "examples/station/README.md",

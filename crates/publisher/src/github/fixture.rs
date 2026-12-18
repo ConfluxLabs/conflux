@@ -102,6 +102,7 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
     };
     let rules = Protection {
         repository_id: 321,
+        visibility: Visibility::Public,
         remote: repo.remote.clone(),
         branch: repo.branch.clone(),
         checks: Map::from([("rail".into(), 871)]),
@@ -178,17 +179,25 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
         reopened: false,
         invalidated_by: None,
     };
+    let mut invalid = c.clone();
+    invalid.checks[0].proof = "unreviewed text".into();
+    assert!(pull_body(&invalid).is_err());
     let branch = format!("conflux/{}", c.id);
     let protection_path = "/branches/stable/protection";
     let protected = json!({"required_status_checks":{"contexts":["rail"]},"enforce_admins":{"enabled":true},
         "allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}});
     let required = json!({"strict":true,"checks":[{"context":"rail","app_id":871}]});
+    let repository = |private: bool| {
+        let visibility = if private { "private" } else { "public" };
+        get(
+            "",
+            json!({"id":321, "full_name":"fixture/app", "archived":false, "disabled":false,
+                       "allow_merge_commit":true, "private":private, "visibility":visibility}),
+        )
+    };
     let prerequisites = || {
         vec![
-            get(
-                "",
-                json!({"id":321,"archived":false,"allow_merge_commit":true}),
-            ),
+            repository(false),
             get(protection_path, protected.clone()),
             get(
                 &format!("{protection_path}/required_status_checks"),
@@ -245,17 +254,29 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
             "checks":"read","administration":"read","statuses":"read"}}),
         ),
     }];
+    // The ID, owner, branch and base stay fixed. The visibility changes after
+    // reading the tree, just before sending a blob. Expect no POST at all.
+    let mut private = prerequisites();
+    private[0] = repository(true);
+    steps.extend(private);
+    steps.extend(read_base());
+    steps.push(repository(false));
     steps.extend(prerequisites());
     steps.extend(read_base());
     steps.extend([
+        repository(false),
         post("/git/blobs",json!({"encoding":"base64","content":data}),json!({"sha":blob})),
+        repository(false),
         post("/git/trees",json!({"base_tree":original,"tree":[{"path":"src/sign","mode":"100644","type":"blob","sha":blob}]}),json!({"sha":changed})),
         Call{status:404,..get(&format!("/git/ref/heads/{branch}"),Value::Null)},
+        repository(false),
         post("/git/commits",json!({"message":format!("Conflux candidate {}",c.id),"tree":changed,"parents":[base]}),commit.clone()),
+        repository(false),
         post("/git/refs",json!({"ref":format!("refs/heads/{branch}"),"sha":head}),json!({})),
         get(&format!("/pulls?state=all&head=fixture:{branch}&base=stable"),json!([])),
+        repository(false),
         post("/pulls",json!({"title":format!("Conflux • verified change {}",&c.id[..12]),"base":"stable","head":branch,
-            "maintainer_can_modify":false,"body":format!("Candidate `{}`\n\nApproved artifact `{}`\n\nValidation receipts\n\n* sign - {}",c.id,c.artifact,c.checks[0].proof)}),pr.clone()),
+            "maintainer_can_modify":false,"body":format!("Candidate `{}`\n\nApproved artifact `{}`\n\nValidation receipts\n\n* `{}`",c.id,c.artifact,c.checks[0].proof)}),pr.clone()),
     ]);
     // A resumed operation must rediscover the complete expected tree.
     steps.extend(read_base());
@@ -280,6 +301,9 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
             "total_count":1,"check_runs":[{"name":"rail","app":{"id":id},"status":"completed","conclusion":result,"head_sha":head}]
         })));
     }
+    // A visibility change after CI also prevents the final write.
+    steps.push(repository(true));
+    steps.push(repository(false));
     steps.push(Call{route:"PUT /repos/fixture/app/pulls/9/merge".into(),status:200,
         body:Some(json!({"sha":head,"merge_method":"merge","commit_title":format!("Merge verified Conflux candidate {}",c.id)})),
         response:json!({"sha":merge,"merged":true})});
@@ -311,13 +335,30 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
         fixture: Some(listener.local_addr()?),
     };
     let mock = tokio::spawn(serve(listener, steps));
-    let gh = GitHub::issue(
+    let mut gh = GitHub::issue(
         &enrollment,
         client,
         Zeroizing::new("fixture-jwt".to_string()),
         false,
     )
     .await?;
+    gh.enrollment
+        .repositories
+        .get_mut("demo")
+        .unwrap()
+        .visibility = Visibility::Private;
+    assert!(
+        gh.stage(&repo, &c, &changes)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("visibility")
+    );
+    gh.enrollment
+        .repositories
+        .get_mut("demo")
+        .unwrap()
+        .visibility = Visibility::Public;
     let stage = gh.stage(&repo, &c, &changes).await?;
     assert_eq!(stage.head, head);
     assert_eq!(stage.pr, 9);
@@ -328,6 +369,13 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
     assert_eq!(gh.inspect(&repo, &c, &stage).await?, Status::Waiting);
     assert!(gh.inspect(&repo, &c, &stage).await.is_err());
     assert_eq!(gh.inspect(&repo, &c, &stage).await?, Status::Ready);
+    assert!(
+        gh.merge(&repo, &c, &stage)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("visibility")
+    );
     assert_eq!(gh.merge(&repo, &c, &stage).await?, merge);
     assert_eq!(
         gh.inspect(&repo, &c, &stage).await?,

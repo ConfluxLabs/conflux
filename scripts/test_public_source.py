@@ -38,7 +38,7 @@ class PublicSource(unittest.TestCase):
                 check_file(name, mode, payload, ())
         check_file("docs/readme.md", b"100644", b"Share only reviewed source.", ())
         for name in ["Keys/ID_ECDSA", ".git-credentials", ".NETRC", ".npmrc", "credentials.toml",
-                     "profile.sqlite3-wal", "profile.db-journal", "private.backup-4", ".kube/config",
+                     "profile.sqlite3-wal", "profile.db-journal", "secrets.json", "auth.json", "wallet.kdbx", "private.backup-4", ".kube/config",
                      "mac/Conflux.app/Contents/Info.plist", "work.PRIVATE.toml", "linux-worker.json",
                      ".conflux-cache/notes", "model.gguf.part", "provider.Credentials.json"]:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "local or generated"):

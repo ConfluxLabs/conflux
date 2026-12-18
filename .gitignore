@@ -80,7 +80,13 @@ credentials.toml
 *.db-journal
 *.tar
 *.zst
-*.keychain-db
+*.jks
+*.kdbx
+*.recovery-key
+secrets/
+secrets.json
+secrets.toml
+auth.json
 id_rsa*
 id_ed25519*
 id_ecdsa*

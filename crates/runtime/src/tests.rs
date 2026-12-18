@@ -3541,7 +3541,22 @@ async fn sharing_pins_every_file_and_recipient_even_when_filtering() -> Result<(
     for i in 0..65 {
         fs::write(root.join(format!("src/s{i:02}.rs")), "abc")?;
     }
-    for path in [".env.production", "secrets.json", "hidden.txt"] {
+    for path in [
+        ".env.production",
+        "secrets.json",
+        "hidden.txt",
+        "credentials.toml",
+        "organization.sqlite",
+        "organization.sqlite-wal",
+        "upgrade.conflux-db",
+        "login.keychain-db",
+        "signing.keystore",
+        "id_ecdsa",
+        "project.private.JSON",
+        "models.local.json",
+        ".DS_Store",
+        "app-credentials.json",
+    ] {
         fs::write(root.join("src").join(path), "private content")?;
     }
     git(&root, &["add", "src"])?;

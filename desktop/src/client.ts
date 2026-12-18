@@ -157,7 +157,7 @@ export interface Snapshot {
   publication:null|{
     publisher:string;state:string;designated_here:boolean;policy_enabled:boolean;project_enabled:boolean;dispatch_enabled:boolean;
     local_valid:boolean;paused:boolean;
-    local:null|{expires:number;app_id:number;installation_id:number;repositories:MapOf<{remote:string;branch:string;checks:MapOf<number>}>};
+    local:null|{expires:number;app_id:number;installation_id:number;repositories:MapOf<{remote:string;branch:string;visibility:'private'|'internal'|'public';checks:MapOf<number>}>};
     outstanding:null|{id:string;merged:number;staged:number;repositories:number;stale:boolean}
   };
   projects:Project[];view:View|null;spec_hash:string|null;policy:{owner:string;publisher:string;grants:MapOf<Grant>;allow_publish:boolean}|null;

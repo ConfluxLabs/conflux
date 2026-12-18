@@ -100,6 +100,47 @@ fn verify_merge(stage: &Stage, revision: &str, merge: &Value, head: &Value) -> R
     );
     Ok(())
 }
+fn verify_repository(config: &Value, rules: &Protection) -> Result<()> {
+    ensure!(
+        config["id"] == rules.repository_id
+            && config["full_name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&rules.remote))
+            && config["archived"] == false
+            && config["disabled"] == false
+            && config["allow_merge_commit"] == true,
+        "unexpected or unavailable repository"
+    );
+    let visibility = serde_json::from_value::<Visibility>(config["visibility"].clone())
+        .context("missing or unknown GitHub repository visibility")?;
+    ensure!(
+        visibility == rules.visibility && config["private"] == (visibility != Visibility::Public),
+        "repository visibility differs from publisher enrollment, inspect it before publishing"
+    );
+    Ok(())
+}
+
+fn pull_body(candidate: &Candidate) -> Result<String> {
+    // A check name can identify a private tool, project or sibling repository.
+    // Publish the verifiable receipts alone. The project keeps their labels.
+    ensure!(
+        valid_hash(&candidate.id)
+            && valid_hash(&candidate.artifact)
+            && candidate.checks.iter().all(|f| valid_hash(&f.proof)),
+        "invalid publication receipt"
+    );
+    let receipts = candidate
+        .checks
+        .iter()
+        .map(|f| format!("* `{}`", f.proof))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(format!(
+        "Candidate `{}`\n\nApproved artifact `{}`\n\nValidation receipts\n\n{receipts}",
+        candidate.id, candidate.artifact
+    ))
+}
+
 fn verify_protection(protection: &Value, required: &Value, expected: &Protection) -> Result<()> {
     ensure!(
         protection["required_status_checks"].is_object()
@@ -317,6 +358,20 @@ impl GitHub {
         );
         Ok(entry)
     }
+    async fn verify_destination(&self, r: &Repository) -> Result<()> {
+        let rules = self.rules(r)?;
+        let config = api(
+            &self.client,
+            &self.token,
+            Method::GET,
+            &format!("/repos/{}", r.remote),
+            None,
+            false,
+        )
+        .await?;
+        verify_repository(&config, rules)
+    }
+
     async fn request(
         &self,
         r: &Repository,
@@ -330,6 +385,12 @@ impl GitHub {
             !self.read_only || m == Method::GET,
             "setup checks cannot modify repositories"
         );
+        // Even an unreferenced Git blob can disclose private content. Pin the
+        // destination again immediately before *each* write, including retries.
+        if m != Method::GET {
+            self.verify_destination(r).await?;
+            self.rules(r)?;
+        }
         api(
             &self.client,
             &self.token,
@@ -349,13 +410,7 @@ impl GitHub {
     }
     async fn base(&self, r: &Repository) -> Result<()> {
         let rules = self.rules(r)?;
-        let config = self.read(r, "").await?;
-        ensure!(
-            config["id"] == rules.repository_id
-                && config["archived"] == false
-                && config["allow_merge_commit"] == true,
-            "unexpected or unavailable repository"
-        );
+        self.verify_destination(r).await?;
         let path = format!("/branches/{}/protection", r.branch.replace('/', "%2F"));
         let protection = self.read(r, &path).await?;
         let required = self
@@ -387,6 +442,7 @@ impl Forge for GitHub {
         self.base(repo).await
     }
     async fn stage(&self, r: &Repository, c: &Candidate, changes: &ChangeSet) -> Result<Stage> {
+        let body = pull_body(c)?;
         self.base(r).await?;
         let (tree, expected) = self.reviewed_tree(r, changes).await?;
         let mut entries = vec![];
@@ -456,15 +512,15 @@ impl Forge for GitHub {
         let pull = if let Some(known) = items.first() {
             known.clone()
         } else {
-            let evidence = c
-                .checks
-                .iter()
-                .map(|f| format!("* {} - {}", f.check, f.proof))
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.create(r,"/pulls",json!({"title":format!("Conflux • verified change {}",&c.id[..12]),
-                "head":branch,"base":r.branch,"maintainer_can_modify":false,
-                "body":format!("Candidate \u{60}{}\u{60}\n\nApproved artifact \u{60}{}\u{60}\n\nValidation receipts\n\n{}",c.id,c.artifact,evidence)})).await?
+            self.create(
+                r,
+                "/pulls",
+                json!({
+                    "title":format!("Conflux • verified change {}", &c.id[..12]),
+                    "head":branch, "base":r.branch, "maintainer_can_modify":false, "body":body
+                }),
+            )
+            .await?
         };
         ensure!(
             pull["head"]["sha"] == head && pull["base"]["ref"] == r.branch,
@@ -535,6 +591,7 @@ impl Forge for GitHub {
         Ok(Status::Ready)
     }
     async fn merge(&self, r: &Repository, c: &Candidate, stage: &Stage) -> Result<Id> {
+        ensure!(valid_hash(&c.id), "invalid candidate ID");
         let body = json!({"sha":stage.head,"merge_method":"merge","commit_title":format!("Merge verified Conflux candidate {}",c.id)});
         let reply = self
             .request(
@@ -557,6 +614,68 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visibility_is_explicit_and_part_of_the_approved_scope() -> Result<()> {
+        let legacy =
+            json!({"repository_id":7,"remote":"team/repo","branch":"main","checks":{"ci":1}});
+        let mut rules: Protection = serde_json::from_value(legacy.clone())?;
+        assert_eq!(rules.visibility, Visibility::Private);
+        let legacy_digest = digest(&rules);
+        let mut public = legacy;
+        public["visibility"] = json!("public");
+        let explicit = serde_json::from_value::<Protection>(public.clone())?;
+        assert_ne!(digest(&explicit), legacy_digest);
+        public["visibility"] = json!("unlisted");
+        assert!(serde_json::from_value::<Protection>(public).is_err());
+        for (label, visibility) in [
+            ("private", Visibility::Private),
+            ("internal", Visibility::Internal),
+            ("public", Visibility::Public),
+        ] {
+            let config = json!({"id":7,"full_name":"Team/Repo","archived":false,"disabled":false,
+                "allow_merge_commit":true,"visibility":label,"private":visibility!=Visibility::Public});
+            for expected in [
+                Visibility::Private,
+                Visibility::Internal,
+                Visibility::Public,
+            ] {
+                rules.visibility = expected;
+                assert_eq!(
+                    verify_repository(&config, &rules).is_ok(),
+                    visibility == expected
+                );
+            }
+            rules.visibility = visibility;
+            for key in [
+                "visibility",
+                "private",
+                "id",
+                "full_name",
+                "archived",
+                "disabled",
+                "allow_merge_commit",
+            ] {
+                let mut missing = config.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                assert!(verify_repository(&missing, &rules).is_err());
+            }
+            for (key, changed) in [
+                ("visibility", json!("unknown")),
+                ("private", json!(visibility == Visibility::Public)),
+                ("id", json!(8)),
+                ("full_name", json!("team/other")),
+                ("archived", json!(true)),
+                ("disabled", json!(true)),
+                ("allow_merge_commit", json!(false)),
+            ] {
+                let mut altered = config.clone();
+                altered[key] = changed;
+                assert!(verify_repository(&altered, &rules).is_err());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn accepted_merge_has_the_reviewed_tree_and_exact_parents() {
         let stage = Stage {
@@ -581,6 +700,7 @@ mod tests {
     fn added_removed_or_reassigned_checks_require_reviewing_enrollment() {
         let rules = Protection {
             repository_id: 9,
+            visibility: Visibility::Private,
             remote: "team/repo".into(),
             branch: "main".into(),
             checks: Map::from([("unit".into(), 10), ("integration".into(), 11)]),
@@ -631,6 +751,7 @@ mod tests {
     fn labels_are_not_proof() {
         let rules = Protection {
             repository_id: 9,
+            visibility: Visibility::Private,
             remote: "team/repo".into(),
             branch: "main".into(),
             checks: Map::from([("ci".into(), 10)]),

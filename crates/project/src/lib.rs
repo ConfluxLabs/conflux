@@ -61,21 +61,54 @@ pub fn sensitive(path: &str) -> bool {
                 | ".ssh"
                 | ".aws"
                 | ".gnupg"
+                | ".kube"
+                | ".docker"
+                | ".ds_store"
                 | ".netrc"
                 | ".git-credentials"
                 | "id_rsa"
                 | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
+                | "id_ed25519_sk"
+                | "id_ecdsa_sk"
                 | "auth.json"
                 | "credentials.json"
+                | "credentials.toml"
                 | "credentials"
                 | "secrets"
                 | "secrets.json"
                 | "secrets.toml"
                 | ".conflux"
+                | "organization.sqlite"
+                | "game-preview.json"
         ) || p.starts_with(".env.")
-            || [".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"]
-                .iter()
-                .any(|ext| p.ends_with(ext))
+            || p.starts_with(".conflux-")
+            || p.starts_with("organization.sqlite-")
+            || [
+                ".key",
+                ".pem",
+                ".p12",
+                ".pfx",
+                ".jks",
+                ".kdbx",
+                ".keystore",
+                ".keychain",
+                ".keychain-db",
+                ".mobileprovision",
+                ".conflux-db",
+                ".recovery",
+                ".recovery-key",
+                ".secrets",
+                ".private.json",
+                ".private.toml",
+                ".local.json",
+                "-credentials.json",
+                "_credentials.json",
+                ".credentials.json",
+            ]
+            .iter()
+            .any(|ext| p.ends_with(ext))
     })
 }
 pub fn allowed(repo: &Repository, path: &str) -> bool {
