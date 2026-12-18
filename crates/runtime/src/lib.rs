@@ -41,6 +41,8 @@ mod network;
 mod preload;
 mod prompts;
 mod records;
+mod releases;
+pub use releases::check_release;
 mod relocation;
 mod reservations;
 mod snapshot;

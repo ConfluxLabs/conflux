@@ -610,6 +610,7 @@ async fn failed_check_returns_to_author_before_independent_review() -> Result<()
 mod activity;
 mod allocation;
 mod backlog;
+mod coverage;
 mod feedback;
 mod onboarding;
 pub(crate) mod publication;
@@ -1690,6 +1691,18 @@ async fn resume_large_edit_across_restart() -> Result<()> {
         "{}",
         ready["waiting"]
     );
+    let other = db.create(ProjectSpec::observe(
+        "Other",
+        "Maintain a different project.",
+    ))?;
+    rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Full { project: other };
+    let excluded = check_board()?;
+    assert_eq!(excluded["bids"], json!([]));
+    assert_eq!(
+        excluded["waiting"][&task],
+        json!(["Outside project focus on this computer"])
+    );
+    rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Dynamic;
     let retry = now() + 180;
     let first_key = format!("provider/{}", first.id);
     let second_key = format!("provider/{}", second.id);

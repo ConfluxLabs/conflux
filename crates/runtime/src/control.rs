@@ -68,6 +68,7 @@ pub enum Control {
         project: Option<Id>,
         focus: Option<Id>,
     },
+    CheckRelease {},
     Doctor {
         #[serde(default)]
         verify: bool,
@@ -697,6 +698,7 @@ impl Runtime {
             Status { project, focus } => {
                 return self.dashboard_focused(project.as_deref(), focus.as_deref());
             }
+            CheckRelease {} => return check_release().await,
             Doctor { verify } => {
                 let s = self.settings();
                 let configured = if s.relocation()?.is_some() {

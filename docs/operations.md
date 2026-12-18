@@ -245,6 +245,18 @@ For a document project, a local team uses the larger Qwen3 4B planner when insta
 
 The daemon exposes a private JSON protocol to the dashboard and `confluxd request`. Typed command definitions live in `crates/runtime/src/control.rs` in the source tree. Use `confluxd settings` to inspect local grants and `confluxd configure FILE` to replace the full settings after review. These settings are privileged. Never pass a configuration or command copied from a project, chat or model output without verifying every field.
 
+### Check local team coverage
+
+Expand **Organization → Local team coverage** to compare your projects. Select **Review setup** on the current project or **Open project** on another. A project outside this computer’s focus can keep its enrolled workers, but the scheduler skips new starts there. The project and active work remain visible.
+
+For routine requests, look for a planner, a general author and two independent reviewers. An agent can plan and write the same change. Its review access only counts for changes by other authors. The count shows the fewest reviewers left after any one general author takes the work. Document projects count drafting as authorship. A domain specialist can still bid on a matching task. Trusted peers may supply missing roles.
+
+The dashboard counts current registrations against this computer’s grants, the project’s provider and weight license rules, and the allowance available for a single request. It lists workers awaiting registration, blocked by policy, out of allowance or waiting to retry. If a reserve is available, the second row shows the team for human requests and critical work. Looking at these counts makes no reservation. Workers on the same account draw from one ledger.
+
+Check **Setup guide** for the project environment and candidate validation. **Routine roles covered** describes the local roles only. Power, inactivity, guest resources, toolchains, architecture, input availability, co-authors and reviewer disagreement can affect actual work. High-risk changes require three reviewers across at least two model families and validation on another trusted device. A text-only approval of a visual check needs separate signed inspection. Publication requires its own authorization.
+
+On a headless node, inspect `projects[].coverage` in `confluxd status`. The `general` and `directed` rows give role counts without and with the urgent reserve. Account balances and retry state stay local.
+
 ### Queue work across projects
 
 Open **Organization** or **Task board** for the intended project. Choose **New objective**, check **Share with**, describe an outcome and select a priority. **Submit and add another** saves one objective and opens a blank form for the same project. The priority resets to the default for your role. A rejected submission keeps the text editable. Use **Submit objective** for the last item, or close the empty form. From a failed check use **Draft objective** to preserve its specific baseline reference.

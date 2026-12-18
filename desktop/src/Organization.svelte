@@ -2,6 +2,7 @@
   import type { Desk } from './workspace.svelte';
   import { samples, focusLabel, inFocus, elapsed, ratio, label, short, type Objective } from './client';
   import Portrait from './Portrait.svelte';
+  import TeamCoverage from './TeamCoverage.svelte';
   import Badge from './Badge.svelte';
   import { Plus, ArrowUpRight, ChevronRight, KeyRound, ShieldCheck, ArrowDownToLine, Cpu, CircleDot,
     Sparkles, Flag, UsersRound, CheckCheck, Network, ArrowRight, FolderPlus, CircleCheck, PencilLine, Radio,
@@ -110,6 +111,7 @@
       <ChevronRight size={15}/>
     </button>
   {/if}
+  {#if ws.current?.coverage}<TeamCoverage {ws}/>{/if}
   {#if ws.pending}
     <button class="warning wide" onclick={()=>ws.open('attention')}><TriangleAlert size={16}/>{ws.pending} {ws.pending===1?'decision needs':'decisions need'} your attention <ChevronRight size={16}/></button>
   {/if}
@@ -120,8 +122,12 @@
   {:else if !d.enrolled || !d.bindings.some(b=>b.projects.includes(ws.project)&&!b.disabled)}
     <section class="banner">
       <span class="symbol lilac"><Cpu size={21}/></span>
-      <div class="grow"><strong>Choose a worker for this computer</strong><p>Enable local planning in a private guest or invite a trusted peer to handle execution.</p></div>
-      <button onclick={()=>ws.open('setup')}>Set up local model<ArrowRight size={15}/></button>
+      <div class="grow"><strong>Choose a worker for this computer</strong><p>Choose an approved model or invite a trusted peer to handle execution.</p></div>
+      {#if view.spec.allowed_providers.includes('local')}
+        <button onclick={()=>ws.open('setup')}>Set up local model<ArrowRight size={15}/></button>
+      {:else}
+        <button onclick={()=>ws.navigate('Workforce')}>View providers<ArrowRight size={15}/></button>
+      {/if}
     </section>
   {:else if d.blocked==='Memory pressure'&&(d.health.memory_pressure||d.health.linux_memory)}
     <button class="banner bare wide" onclick={()=>ws.navigate('Resources')}><Clock3 size={17}/><div class="grow">{d.health.linux_memory?.unavailable?'Cannot read service limits':d.health.linux_memory?'Linux memory limit or pressure':'macOS reported memory pressure'} · Waiting to resume automatically</div><ChevronRight size={15}/></button>

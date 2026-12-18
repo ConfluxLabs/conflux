@@ -21,6 +21,7 @@ use tauri::{
 enum Intent {
     Status,
     Doctor,
+    CheckRelease,
     CheckGuest,
     Portrait,
     LocalTemplate,

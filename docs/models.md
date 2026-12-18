@@ -44,6 +44,10 @@ This version accepts a single local text GGUF v2 or v3 with a supported embedded
 
 Text matching uses [SPDX license-list-data v3.25.0](https://github.com/spdx/license-list-data/tree/v3.25.0/text) with whitespace normalization and a small set of recognized notice formats. Some valid variants, combined expressions, translations and custom model licenses will be declined. The comparison checks supplied terms. A mislabeled artifact can still be misrepresented by its distributor. Only use libraries you trust. An explicit project list also requires a license declaration for older local agents. Reconnect them using an updated worker.
 
+## Slow local responses
+
+A local model has up to ten minutes after loading to start answering. When it sends a valid text fragment, the worker can wait up to 90 seconds from that fragment if this extends the original deadline. Generation always stops after 15 minutes. An incomplete stream cannot supply a result or approve a change. These timers apply only to local generation. Activity, CPU, memory, thermal and cancellation controls can interrupt it sooner.
+
 ## Headless setup
 
 With the node running, inspect the current settings. For each change, use the `expected` value for that scope. Each set command replaces the whole list.

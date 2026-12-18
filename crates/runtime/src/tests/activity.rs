@@ -276,6 +276,11 @@ async fn check_interruption(during_check: bool) -> Result<()> {
     // Exercise cancellation at both startup and during a real second command.
     rt.pressure(reading(Some(600)));
     assert_eq!(reason()?, "Queued for validation on this computer");
+    rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Full { project: id() };
+    assert_eq!(reason()?, "Outside project focus on this computer");
+    rt.dispatch()?;
+    assert!(rt.state.lock().jobs.is_empty());
+    rt.state.lock().focus.policy.projects = conflux_scheduler::focus::Mode::Dynamic;
     rt.dispatch()?;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {

@@ -39,6 +39,7 @@ To [work on Conflux itself](operations.md#use-conflux-on-its-own-source), open *
 
 ## Stay in control
 
+- **Organization → Local team coverage** shows which projects have a planner, an author and independent reviewers on this device. Check [missing roles and reserved allowances](operations.md#check-local-team-coverage) before leaving a queue unattended.
 - **Organization → Project focus** [balances projects and kinds of work](focus.md). Use Dynamic to account for agents already working, Weighted for your own split or Full focus for one project. Eligible critical fixes go first by default.
 - **Resources → Model licenses** sets the permitted weight licenses on this device. **Projects → Project model licenses** sets the corresponding shared rule. Both apply when [bringing local Ollama weights into Rust](models.md) for a project.
 
@@ -63,6 +64,10 @@ To [work on Conflux itself](operations.md#use-conflux-on-its-own-source), open *
 The headless daemon runs independently of the desktop. It uses native dependencies such as SQLCipher, Git and platform virtualization. Project checks can use any supported guest toolchain. Python and shell scripts handle packaging, guest setup, test fixtures and verification. The boarding example is a Python project inside the private Linux guest.
 
 ## Update a preview
+
+To look for a stable release, open **Setup guide → Installation checks → Check for releases**, or run `confluxd check-release`. This makes a one-time request for public [repository](https://github.com/ConfluxLabs/conflux) and [release](https://github.com/ConfluxLabs/conflux/releases) information. GitHub receives normal connection information. Conflux includes no login, provider credentials, device identity, project data or installed version. The comparison runs locally. Source commits alone never trigger an update. A release announcement does not verify an installer. Review the release provenance and [back up the profile](operations.md#upgrade-an-existing-node) before installing an update.
+
+**Using 0.1.7?** Upgrade the dashboard and daemon together. Version 0.1.8 keeps your encrypted profile and adds [project focus](focus.md), [local team coverage](operations.md#check-local-team-coverage) and [model license controls](models.md). Check provider permissions and the effective licenses on each computer before enabling more work.
 
 **Using 0.1.6?** Install the 0.1.7 dashboard and daemon together. New agents choose their own names using the device, provider and model as context. Existing agents keep their names and portraits.
 

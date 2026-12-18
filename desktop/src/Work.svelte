@@ -58,11 +58,15 @@
         {#if b.retry_at && b.retry_at>d.time && !b.disabled && b.projects.includes(ws.project)}
           <Badge value="blocked" text={(b.provider==='local'?'Memory retry':'Retry')+' in '+(b.retry_at-d.time)+' s'}/>
         {:else}
-          <Badge value={b.disabled?'disabled':!b.budget?'blocked':!b.projects.includes(ws.project)?'unassigned':'enabled'} text={!b.budget?'Budget unavailable':undefined}/>
+          {#if b.disabled}<Badge value="disabled"/>
+          {:else if !b.projects.includes(ws.project)}<Badge value="unassigned"/>
+          {:else if b.budget}<Badge value="enabled"/>
+          {:else if b.directed_budget}<Badge value="reserved" text="Human and critical only"/>
+          {:else}<Badge value="blocked" text="Budget unavailable"/>{/if}
         {/if}
       </div>
     {:else}
-      <p>Connect the bundled local model from a project. Account-backed providers require node-owner configuration in confluxd.</p>
+      <p>Connect the bundled local model from a project. Use Connect provider to add a project-approved account on this computer.</p>
     {/each}
   </section>
 {:else if ws.page==='Task board'}

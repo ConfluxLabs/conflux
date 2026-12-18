@@ -3,12 +3,23 @@
   import {onMount} from 'svelte';
   import {ArrowUpRight, Check, ChevronRight, FileCheck2, Download, Copy, LoaderCircle, MonitorCheck, ShieldCheck, TriangleAlert} from '@lucide/svelte';
   import type {Desk} from './workspace.svelte';
-  import {label, request, size, type GuestTest, type InstallationReport} from './client';
+  import {inFocus, label, request, size, type GuestTest, type InstallationReport, type ReleaseCheck} from './client';
+  import {roleSummary, roleNotes} from './team';
   import Badge from './Badge.svelte';
 
   let {ws}:Desk=$props();
   let report=$state<InstallationReport>();
   let checking=$state(false);
+  let release=$state<ReleaseCheck>();
+  let querying=$state(false);
+  let releaseIssue=$state('');
+  async function checkRelease(){
+    if(querying)return;
+    querying=true;release=undefined;releaseIssue='';
+    try {release=await request<ReleaseCheck>('check_release');}
+    catch(e){releaseIssue=String(e);}
+    finally {querying=false;}
+  }
   let testing=$state(false);
   let result=$state<GuestTest>();
   let issue=$state('');
@@ -31,10 +42,19 @@
   let view=$derived(ws.view);
   let d=$derived(ws.data!);
   let code=$derived(!!view?.spec.repos.length);
-  let locals=$derived(d.bindings.filter(b=>b.projects.includes(ws.project)&&!b.disabled));
-  let roles=$derived(new Set(locals.flatMap(b=>b.skills)));
-  let reviews=$derived(locals.filter(b=>b.skills.includes('review')).length);
-  let enrolled=$derived(d.enrolled&&!!locals.length);
+  let coverage=$derived(ws.current?.coverage);
+  let excluded=$derived(d.project_focus&&!inFocus(d.project_focus.policy.projects,ws.project));
+  let roleDetail=$derived.by(()=>{
+    const c=coverage;
+    if(c?.enrolled&&(c.directed.agents||roleNotes(c))){
+      const directed=c.directed.covered&&!c.general.covered;
+      const note=directed?'Routine roles covered for human requests and critical work only':roleSummary(c.general);
+      return [note,roleNotes(c)].filter(Boolean).join(' · ');
+    }
+    if(remote)return 'Choose a planning model and leave implementation to an eligible peer.';
+    if(!view?.spec.allowed_providers.includes('local'))return 'Select an authorized provider in Workforce.';
+    return trusted?'Choose Local team for routine work with two independent reviewers, or divide roles between devices.':'Choose a worker role. Only trusted devices can independently review results.';
+  });
   let proposal=$derived(!view?.spec.publish||!d.policy?.allow_publish);
   let baseline=$derived(d.jobs.some(j=>j.key===ws.project+'/baseline'));
   let remote=$derived(!!view?.spec.architecture&&view.spec.architecture!==d.health.arch);
@@ -87,7 +107,16 @@
               {@render step('Test the pinned inputs',baseline?'A baseline is running in a fresh guest.':d.baseline?.phase?'The baseline stopped early. Check its saved results in Projects and run it again.':d.example&&!ws.tasks.some(t=>t.accepted)?'The bundled boarding test should fail before the fix. It checks 64 combinations in a private guest.':d.baseline?.passed?'The baseline passed. Every proposed change needs its own evidence.':d.baseline?'A baseline check failed. Inspect the output before submitting work.':trusted?'Run baseline checks from Projects. Prepare any required offline dependencies first.':'Use a trusted computer for baseline checks.',!!d.baseline?.passed,()=>ws.navigate('Projects'))}
             {/if}
           {/if}
-          {@render step('Choose worker roles',enrolled?locals.length+' enrolled here · '+(roles.has('plan')||roles.has('classify')?'planning available':'no planner')+' · '+(roles.has(code?'implement':'draft')?(code?'implementation':'writing')+' available':'no '+(code?'implementer':'writer'))+' · '+reviews+' with review access':remote?'Choose a planning model and leave implementation to an eligible peer.':!view.spec.allowed_providers.includes('local')?'Select an authorized provider in Workforce.':trusted?'Choose Local team for routine work with two independent reviewers, or divide roles between devices.':'Choose a worker role. Only trusted devices can independently review results.',enrolled,()=>view?.spec.allowed_providers.includes('local')?ws.open('setup',d.example?'team':undefined):ws.navigate('Workforce'))}
+          {@render step('Choose worker roles',roleDetail,!!coverage?.general.covered,()=>view?.spec.allowed_providers.includes('local')?ws.open('setup',d.example?'team':undefined):ws.navigate('Workforce'))}
+          {#if excluded}
+            {@render step('Review project focus','Focus settings exclude this project from new work on this computer. Existing jobs can finish.',false,()=>ws.open('allocation'))}
+          {/if}
+          {#if coverage?.unfunded||coverage&&coverage.directed.agents>coverage.general.agents}
+            {@render step('Review provider allowances','Review limits, reservations and reset times in Resources. Each request needs its own available allowance.',false,()=>ws.navigate('Resources'))}
+          {/if}
+          {#if !remote&&d.enrolled&&!d.validation}
+            {@render step('Arrange candidate validation',trusted?'Enable candidate checks here or use a trusted peer. Each candidate needs its own evidence.':'Ask a trusted execution peer to enable candidate checks.',false,()=>trusted?ws.open('setup','environment'):ws.navigate('Control center'))}
+          {/if}
           {@render step('Check contribution limits',d.blocked?'Local inference · '+d.blocked+'. Check power, activity and resource limits.':'Local work is enabled. Use Stop local to interrupt it while keeping synchronization on.',!d.blocked,()=>ws.open('settings'))}
         {:else}
           {@render step('Collaborate as a contributor','You can discuss work and inspect evidence. Ask an owner for an execution role to run agents here.',true,()=>ws.navigate('Communications'))}
@@ -150,6 +179,26 @@
         <small>Only the models you enable are used. Optional models can be installed from local setup.</small>
       </fieldset>
     {/if}
+    <fieldset>
+      <div class="line"><strong>Conflux releases</strong><small>Running {d.release??report?.version??'unknown'}</small></div>
+      <small>Check GitHub for the latest stable release of ConfluxLabs/conflux. This sends no project or account data. Updates require a separate installation.</small>
+      <button type="button" disabled={querying} onclick={checkRelease}>
+        {#if querying}<LoaderCircle size={15} class="spinner"/>Checking GitHub…{:else}Check for releases{/if}
+      </button>
+      {#if releaseIssue}
+        <small class="amber" role="alert">{releaseIssue}</small>
+      {:else if release}
+        <div role="status">
+          {#if release.state==='unpublished'}No stable release found.
+          {:else if release.state==='available'}Version {release.latest} is available.
+          {:else if release.state==='current'}This node is on the latest stable release.
+          {:else}This node is newer than the latest stable release ({release.latest}).{/if}
+        </div>
+        <button class="copy-hash bare" title="Copy release link" onclick={()=>ws.copy(release!.page)}>
+          <code>{release.page}</code><Copy size={15}/>
+        </button>
+      {/if}
+    </fieldset>
     {#if report?.linux_worker}
       {@const kit=report.linux_worker}
       <fieldset>

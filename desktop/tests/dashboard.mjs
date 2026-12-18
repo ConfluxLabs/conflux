@@ -118,7 +118,17 @@ try{
   let needsMove=moveProbe, transferProbe=null, partialProbe=null, failedProbe=null;
   let validationProbe=null, idleProbe;
   const movement={id:'pinned-move',from:'/offline/Conflux.app',to:'/offline/Current/Conflux.app',models:['qwen3-0.6b-q8']};
+  let releaseChecks=0;
   await page.exposeFunction('bridge',async request=>{
+    // Simulate GitHub for this offline UI test. Never forward a network request.
+    if(request.op==='check_release'){
+      assert.deepEqual(request,{op:'check_release'});
+      releaseChecks++;
+      if(releaseChecks===2)throw Error('Temporary release check failure');
+      const available=releaseChecks>2;
+      return {state:available?'available':'unpublished',installed:'0.1.8',latest:available?'0.1.10':null,
+        page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.10':'')};
+    }
     if(request.op==='relocate' && moveProbe){
       assert(needsMove&&!needsUpdate&&!canDispatch);
       assert.equal(request.expected,movement.id);
@@ -436,6 +446,16 @@ try{
     assert(current.queues[two].share>current.queues[three].share);
     await page.reload();
     await heading('Organization');
+    const team=page.locator('details.coverage');
+    const toggle=team.locator('summary');
+    await toggle.click();
+    const localProjects=team.locator('section');
+    assert.equal(await localProjects.count(),3);
+    assert.equal(await localProjects.getByText('0 independent reviewers',{exact:true}).count(),3);
+    assert.equal(await localProjects.getByText('Needs a planner, an author, and two independent reviewers',{exact:true}).count(),3);
+    await fit();
+    await capture('team-coverage');
+    await toggle.click();
     await click('Project focus');
     const mode=name=>dialog().getByRole('button',{name:new RegExp('^'+name)});
     const rule=dialog().getByLabel('Priority rule');
@@ -501,6 +521,14 @@ try{
     assert.equal(only.policy.mix.first,'directed');
     assert.equal(only.queues[one].share,0);
     assert.equal(only.queues[three].share,1);
+    await navigate('Organization');
+    await toggle.click();
+    await localProjects.getByText('Outside project focus',{exact:true}).first().waitFor();
+    assert.equal(await localProjects.getByText('Outside project focus',{exact:true}).count(),2);
+    assert.equal(await team.getByRole('button',{name:'Edit focus'}).count(),2);
+    await fit();
+    await capture('team-focus-compact');
+    await toggle.click();
     await rpc({op:'pause',project:three,paused:true});
     const resting=await report();
     assert(Object.values(resting.queues).every(row=>!row.share),'full focus must stay idle');
@@ -705,6 +733,18 @@ try{
   page.setDefaultTimeout(9000);
   assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await capture('inspection');
+  assert.equal(releaseChecks,0,'Installation checks must never contact GitHub on their own');
+  await click('Check for releases');
+  await dialog().getByText('No stable release found.').waitFor();
+  await click('Check for releases');
+  await dialog().getByText(/Temporary release check failure/).waitFor();
+  assert.equal(await dialog().getByTitle('Copy release link').count(),0);
+  await click('Check for releases');
+  await dialog().getByText('Version 0.1.10 is available.').waitFor();
+  assert.equal((await dialog().getByTitle('Copy release link').textContent()).trim(),'https://github.com/ConfluxLabs/conflux/releases/tag/v0.1.10');
+  assert.equal(releaseChecks,3);
+  assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await capture('release-check');
   await click('Close');
   await click('Explore the character catalog');
   await dialog().getByLabel('Hair',{exact:true}).selectOption({label:'Braids'});
@@ -1481,6 +1521,21 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
   await rm(root,{recursive:true,force:true});
 }
 
+// A failed test is useful evidence. An interrupted guest may have no check
+// transcript at all, so waiting for the rendered result alone can time out.
+async function waitForBaseline(state,summary,timeout) {
+  const deadline=Date.now()+timeout;
+  do {
+    const {view,jobs,baseline}=await state();
+    if(baseline&&!jobs.some(job=>job.key===view.project+'/baseline')){
+      if(baseline.failure)throw Error('Guest check stopped: '+baseline.failure);
+      if(!baseline.phase&&await summary.isVisible())return;
+    }
+    await delay(500);
+  } while(Date.now()<deadline);
+  throw Error('Timed out waiting for the completed guest check and its dashboard summary');
+}
+
 // This is an opt-in, private-profile rehearsal of the same selection that
 // the Rust broker tests. By default it stops at the local package preview.
 async function schedulerProject(checkout){
@@ -1572,7 +1627,7 @@ async function schedulerProject(checkout){
   }
   await click('Run baseline checks');
   const summary=page.getByText(/^workspace · (Passed|Failed) · /);
-  await summary.waitFor({timeout:240000});
+  await waitForBaseline(state,summary,240000);
   const result=await state();
   assert(result.baseline.passed&&!result.baseline.failure,result.baseline.checks[0]?.output);
   assert.match(result.baseline.checks[0].output,/graph_rejects_cycles_and_missing_dependencies/);
@@ -1640,7 +1695,7 @@ async function selfProject(checkout) {
   }
   await click('Run baseline checks');
   const passed=page.getByText(/^conflux · Passed · /);
-  await passed.waitFor({timeout:180000});
+  await waitForBaseline(current,passed,180000);
   await passed.click();
   await page.getByText(/test result: ok\. \d+ passed; 0 failed/).first().waitFor();
   const result=await current();
@@ -1683,7 +1738,7 @@ async function selfProject(checkout) {
   assert.equal(Object.keys(before.view.objectives).length,0);
   await click('Run baseline checks');
   const failed=page.getByText(/^threads · Failed · /);
-  await failed.waitFor({timeout:180000});
+  await waitForBaseline(inspect,failed,180000);
   if(!await button('Draft objective').isVisible())await failed.click();
   await page.getByText(/missing regression coverage for the thread budget/).first().waitFor();
   await click('Draft objective');

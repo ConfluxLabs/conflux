@@ -153,6 +153,7 @@ async fn discovers_multiple_pages_and_sends_one_scoped_structured_turn() -> Resu
     let log = events.clone();
     let stream: Stream = Arc::new(move |u| log.lock().unwrap().push(u));
     let reply = complete_request(
+        &Endpoint::Claude,
         &prompt,
         &CancellationToken::new(),
         &stream,
@@ -249,6 +250,7 @@ async fn cancellation_before_dispatch_and_during_stream_never_accepts_partial_te
     early.cancel();
     for shutdown in [&early, &token] {
         let result = complete_request(
+            &Endpoint::Claude,
             &prompt,
             shutdown,
             &stream,
@@ -273,7 +275,7 @@ async fn cancellation_during_final_poll_retains_usage_without_forwarding_a_tool(
     let stream: Stream = Arc::new(move |update| observed.lock().unwrap().push(update));
     let mut prompt = request();
     prompt.schema = None;
-    let reply = complete_request(&prompt, &token, &stream, async {
+    let reply = complete_request(&Endpoint::Claude, &prompt, &token, &stream, async {
         token.cancel();
         Ok(Completion {
             text: r#"{"tool":"list","arguments":{}}"#.into(),

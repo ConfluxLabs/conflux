@@ -119,6 +119,17 @@ pub enum Endpoint {
     Cursor { node: PathBuf, adapter: PathBuf },
 }
 impl Endpoint {
+    fn request_timeout(&self) -> Duration {
+        match self {
+            // Leave room to verify and load weights before the worker starts
+            // its separate first-response and streaming timers.
+            Self::Local { .. } => {
+                conflux_inference::MAX_LOCAL_GENERATION + Duration::from_secs(240)
+            }
+            _ => Duration::from_secs(660),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Local { .. } => "local",
@@ -356,6 +367,7 @@ impl Adapter {
 /// All providers share the cancellation boundary and validate the complete
 /// response before reporting a tool request.
 async fn complete_request(
+    endpoint: &Endpoint,
     prompt: &Prompt,
     token: &CancellationToken,
     s: &Stream,
@@ -364,7 +376,7 @@ async fn complete_request(
     let output = tokio::select! {
         biased;
         _=token.cancelled()=>bail!("provider request interrupted"),
-        r=timeout(Duration::from_secs(660),request)=>r.context("provider timed out")?,
+        r=timeout(endpoint.request_timeout(),request)=>r.context("provider timed out")?,
     };
     s(Update::Available {
         available: output.is_ok(),
@@ -436,6 +448,7 @@ impl Provider for Adapter {
         policy: WindowPolicy,
     ) -> Result<Completion> {
         complete_request(
+            &self.binding.endpoint,
             prompt,
             token,
             &s,
@@ -490,6 +503,34 @@ fn stdio<'a>(cmd: &'a mut Command, empty: &Path) -> &'a mut Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extended_stream_window_applies_only_to_local_workers() {
+        for hosted in [
+            Endpoint::Claude,
+            Endpoint::Codex {
+                executable: "test".into(),
+                home: "test".into(),
+            },
+            Endpoint::Cursor {
+                node: "test".into(),
+                adapter: "test".into(),
+            },
+        ] {
+            assert_eq!(hosted.request_timeout(), Duration::from_secs(660));
+        }
+        let local = Endpoint::Local {
+            worker: WorkerConfig {
+                model: "test".into(),
+                threads: 1,
+                gpu: false,
+                imported: None,
+                executable: "test".into(),
+                weights: "test".into(),
+            },
+        };
+        assert_eq!(local.request_timeout(), Duration::from_secs(1140));
+    }
+
     #[test]
     fn malformed_completions_can_be_distinguished_from_transport_failures() {
         let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});

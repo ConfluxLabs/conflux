@@ -122,6 +122,28 @@ impl Job {
 pub(crate) fn identity(node: &str, b: &Binding) -> Id {
     digest(&("agent/v1", node, b.endpoint.kind(), &b.model))
 }
+/// The dashboard uses the same admission and registration tests as dispatch.
+/// Only the dispatcher may connect a pending worker or reserve an allowance.
+pub(crate) fn permitted(settings: &Settings, v: &View, b: &Binding) -> bool {
+    !b.disabled
+        && b.projects.contains(&v.project)
+        && v.spec.allowed_providers.contains(b.endpoint.kind())
+        && settings.check_binding(b, &v.spec).is_ok()
+}
+
+pub(crate) fn registered<'a>(
+    view: &'a View,
+    assignment: &Assignment,
+    binding: &Binding,
+    id: &str,
+) -> Option<&'a Agent> {
+    view.agents.get(id).filter(|known| {
+        known.capabilities == assignment.scoped(binding).skills
+            && known.context == binding.context
+            && known.weight_license == binding.weight_license().ok().flatten()
+    })
+}
+
 pub(crate) fn connection_rank(delays: &Map<u64>, binding: &str, at: u64) -> DispatchRank {
     // A recently interrupted connection may still run in an otherwise
     // unused slot. Give ready jobs precedence, except optional discovery.
@@ -184,10 +206,7 @@ pub(crate) fn capacity(
         .unwrap_or_default()
         .saturating_sub(lim.min_free_mib as u64);
     Capacity {
-        authorized: !b.disabled
-            && b.projects.contains(&v.project)
-            && v.spec.allowed_providers.contains(b.endpoint.kind())
-            && settings.check_binding(b, &v.spec).is_ok()
+        authorized: permitted(settings, v, b)
             && settings
                 .projects
                 .get(&v.project)
@@ -428,19 +447,12 @@ impl Runtime {
             for provider in providers.values() {
                 let b = provider.binding();
                 if delayed.contains_key(&format!("provider/{}", b.id))
-                    || !b.projects.contains(p)
-                    || b.disabled
-                    || !v.spec.allowed_providers.contains(b.endpoint.kind())
-                    || settings.check_binding(b, &v.spec).is_err()
+                    || !permitted(&settings, &v, b)
                 {
                     continue;
                 }
                 let agent = identity(&node, b);
-                if v.agents.get(&agent).is_none_or(|known| {
-                    known.capabilities != a.scoped(b).skills
-                        || known.context != b.context
-                        || known.weight_license != b.weight_license().ok().flatten()
-                }) {
+                if registered(&v, a, b, &agent).is_none() {
                     if self.db.local::<Profile>(&profile_key(&agent))?.is_some()
                         || exposure(&self.db, b, false).is_ok()
                     {

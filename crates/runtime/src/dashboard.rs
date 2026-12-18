@@ -2,6 +2,7 @@
 //! include paths to keys, vault material, private messages between other peers,
 //! or unredacted third-party errors.
 use super::*;
+mod coverage;
 mod review;
 use crate::workflow::{capacity, identity};
 use conflux_inference::Contribution;
@@ -17,6 +18,7 @@ pub struct ProjectSummary {
     pub done: usize,
     pub paused: bool,
     pub role: Role,
+    pub coverage: coverage::Coverage,
 }
 #[derive(Serialize, Deserialize, Default, Debug)]
 pub struct Outcomes {
@@ -151,6 +153,8 @@ impl Runtime {
             available,
             activity,
             workers,
+            adapters,
+            preparing,
             progress,
             retry,
         ) = {
@@ -166,6 +170,11 @@ impl Runtime {
                 i.available.clone(),
                 i.feed.clone(),
                 i.workers.clone(),
+                i.adapters.keys().cloned().collect::<BTreeSet<_>>(),
+                i.installation
+                    .as_ref()
+                    .filter(|i| i.kind == "cargo")
+                    .map(|i| i.project.clone()),
                 i.progress.clone(),
                 i.retry.clone(),
             )
@@ -174,6 +183,19 @@ impl Runtime {
         let mut projects = vec![];
         let mut allocation_preview = focus::Preview::default();
         let projected_at = now();
+        let allowances: Map<_> = settings
+            .bindings
+            .iter()
+            .map(|(id, b)| (id.clone(), coverage::Allowance::inspect(&self.db, b)))
+            .collect();
+        let inventory = coverage::Inventory {
+            node: &node,
+            settings: &settings,
+            adapters: &adapters,
+            allowances: &allowances,
+            retry: &retry,
+            at: projected_at,
+        };
         let mut selected_view = None;
         let mut selected_policy = None;
         let mut peers = Map::new();
@@ -200,6 +222,7 @@ impl Runtime {
                     view.spec.name.clone()
                 },
                 role: grant.role,
+                coverage: inventory.inspect(&view, grant),
                 pending,
                 paused: view.paused,
                 tasks: current.len(),
@@ -231,6 +254,15 @@ impl Runtime {
                 selected_view = Some(view);
             }
         }
+        let dispatch_hold = selected_view.as_ref().and_then(|v| {
+            if !allocation.policy.projects.includes(&v.project) {
+                Some("Outside project focus on this computer")
+            } else if preparing.as_ref() == Some(&v.project) {
+                Some("Preparing the offline registry")
+            } else {
+                None
+            }
+        });
         let project_focus = allocation_preview.report(&node, allocation, last_focus);
         links.retain(|_, link| projects.iter().any(|p| p.id == link.project));
         let mut history = vec![];
@@ -331,6 +363,7 @@ impl Runtime {
                 .is_some_and(|a| a.replicated_input)
                 && !inputs.snapshot(v);
             let reviews = review::ReviewContext {
+                dispatch_hold,
                 compatible,
                 inputs: &inputs,
                 waiting_snapshot,
@@ -405,7 +438,11 @@ impl Runtime {
                     .bindings
                     .values()
                     .filter_map(|b| {
-                        v.agents.get(&identity(&node, b)).map(|a| {
+                        if !adapters.contains(&b.id) || !workflow::permitted(&settings, v, b) {
+                            return None;
+                        }
+                        let assignment = settings.projects.get(&v.project)?;
+                        workflow::registered(v, assignment, b, &identity(&node, b)).map(|a| {
                             (
                                 a.clone(),
                                 capacity(&self.db, v, &settings, &health, b, high, compatible),
@@ -435,6 +472,10 @@ impl Runtime {
                         reasons.insert(
                             "Approve the current project specification on this computer".into(),
                         );
+                    } else if reviews.pending {
+                        reasons.insert("Waiting for synchronization".into());
+                    } else if let Some(reason) = dispatch_hold {
+                        reasons.insert(reason.into());
                     } else if let Some(problem) = &guest_issue {
                         reasons.insert(problem.clone());
                     } else if let Some(problem) = guest_gaps.first() {
@@ -531,7 +572,7 @@ impl Runtime {
                 accounts.insert(key.into(), self.db.allowance(key)?);
             }
             let agent = identity(&node, b);
-            let budget = exposure(&self.db, b, false).is_ok();
+            let budget = allowances[id];
             let local_roles = selected_view
                 .as_ref()
                 .and_then(|v| settings.projects.get(&v.project))
@@ -546,7 +587,7 @@ impl Runtime {
             let retry_at = retry.get(&format!("provider/{id}")).filter(|t| **t > now());
             bindings.push(json!({"retry_at":retry_at,"retry_threads":retry_threads,"id":id,"agent":agent,"provider":b.endpoint.kind(),"model":b.model,"family":b.family,"context":b.context,
                 "skills":local_roles,"benchmark":self.measurement(&b.endpoint)?,
-                "review_benchmark":self.review_measurement(&b.endpoint)?,"gpu":matches!(&b.endpoint,Endpoint::Local{worker} if worker.gpu),"disabled":b.disabled,"account":b.payment.account(),"budget":budget,
+                "review_benchmark":self.review_measurement(&b.endpoint)?,"gpu":matches!(&b.endpoint,Endpoint::Local{worker} if worker.gpu),"disabled":b.disabled,"account":b.payment.account(),"budget":budget.general,"directed_budget":budget.directed,
                 "load_ms":workers.get(id).map(|(_,millis)|*millis),"available":available.get(id),"projects":b.projects,"limits":self.db.local::<Value>(&format!("limits/{id}"))?}));
         }
         let model_usage = selected_view

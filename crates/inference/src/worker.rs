@@ -4,7 +4,7 @@ use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -235,6 +235,42 @@ impl std::fmt::Display for ModelMemory {
 }
 impl std::error::Error for ModelMemory {}
 
+/// A throttled CPU can spend most of the first ten minutes reading a long
+/// review. Only validated, nonempty text buys more time. A stalled pipe,
+/// malformed stream or one-byte trickle cannot run indefinitely.
+pub const MAX_LOCAL_GENERATION: Duration = Duration::from_secs(900);
+const FIRST_RESPONSE: Duration = Duration::from_secs(600);
+const PROGRESS_WINDOW: Duration = Duration::from_secs(90);
+
+struct GenerationWindow {
+    due: Instant,
+    limit: Instant,
+}
+
+impl GenerationWindow {
+    fn new(start: Instant) -> Self {
+        Self {
+            due: start + FIRST_RESPONSE,
+            limit: start + MAX_LOCAL_GENERATION,
+        }
+    }
+
+    fn receive(
+        &mut self,
+        at: Instant,
+        stream: &mut StreamReader,
+        frame: Value,
+        emit: &dyn Fn(&str),
+    ) -> Result<Option<Completion>> {
+        ensure!(at < self.due, "Local model response timed out");
+        let result = stream.accept(frame, emit)?;
+        if result.is_none() {
+            self.due = self.due.max(at + PROGRESS_WINDOW).min(self.limit);
+        }
+        Ok(result)
+    }
+}
+
 struct StreamReader {
     enabled: bool,
     text: String,
@@ -438,15 +474,17 @@ impl Worker {
             "unsafe model request size"
         );
         line.push(b'\n');
-        self.child
-            .stdin
-            .as_mut()
-            .context("model stopped")?
-            .write_all(&line)
-            .await?;
+        let mut window = GenerationWindow::new(Instant::now());
+        let input = self.child.stdin.as_mut().context("model stopped")?;
+        timeout_at(window.due, input.write_all(&line))
+            .await
+            .context("Local model stopped accepting input")??;
         let mut stream = StreamReader::new(self.streaming, prompt.max_tokens);
         loop {
-            if let Some(done) = stream.accept(self.line().await?, emit)? {
+            let frame = timeout_at(window.due, self.line())
+                .await
+                .context("Local model response timed out")??;
+            if let Some(done) = window.receive(Instant::now(), &mut stream, frame, emit)? {
                 return Ok(done);
             }
         }
@@ -470,10 +508,11 @@ impl Worker {
         tokio::select! {
             biased;
             _ = token.cancelled()=>{self.stop().await;bail!("generation interrupted")},
-            r=timeout(Duration::from_secs(600),self.request(prompt,&emit))=>match r{
-                Ok(Ok(result))=>Ok(result),
-                Ok(Err(error))=>{self.stop().await;Err(error)},
-                Err(e)=>{self.stop().await;Err(e.into())}
+            result = self.request(prompt, &emit) => {
+                if result.is_err() {
+                    self.stop().await;
+                }
+                result
             }
         }
     }
@@ -554,6 +593,51 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slow_local_stream_requires_progress_and_has_a_fixed_ceiling() -> Result<()> {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut stream = StreamReader::new(true, 512);
+        let delta = || json!({"delta":"x"});
+        let mut quiet = GenerationWindow::new(start);
+        assert!(
+            quiet
+                .receive(at(590), &mut stream, json!({"delta":""}), &|_| {})
+                .is_err()
+        );
+        assert_eq!(quiet.due, at(600));
+        assert!(
+            quiet
+                .receive(at(600), &mut stream, delta(), &|_| {})
+                .is_err()
+        );
+        let mut active = GenerationWindow::new(start);
+        active.receive(at(5), &mut stream, delta(), &|_| {})?;
+        assert_eq!(active.due, at(600));
+        active.receive(at(560), &mut stream, delta(), &|_| {})?;
+        assert_eq!(active.due, at(650));
+        let receipt = json!({"text":"xx", "input":50, "output":2, "millis":627000});
+        assert!(
+            active
+                .receive(at(627), &mut stream, receipt, &|_| {})?
+                .is_some()
+        );
+
+        let mut trickle = GenerationWindow::new(start);
+        let mut stream = StreamReader::new(true, 512);
+        for second in 590..900 {
+            trickle.receive(at(second), &mut stream, delta(), &|_| {})?;
+            assert!(trickle.due <= at(900));
+        }
+        assert_eq!(trickle.due, at(900));
+        assert!(
+            trickle
+                .receive(at(900), &mut stream, delta(), &|_| {})
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn partial_or_reordered_output_never_completes_a_call() -> Result<()> {
         use std::cell::RefCell;

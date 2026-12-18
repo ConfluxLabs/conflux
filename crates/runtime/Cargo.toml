@@ -19,6 +19,7 @@ conflux-publisher.workspace = true
 conflux-providers.workspace = true
 anyhow.workspace = true
 reqwest.workspace = true
+semver = "1"
 parking_lot = "0.12"
 async-trait.workspace = true
 futures-util.workspace = true

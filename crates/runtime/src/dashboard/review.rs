@@ -39,6 +39,7 @@ pub(super) struct ReviewContext<'a> {
     pub health: &'a Health,
     pub db: &'a Store,
     pub pending: bool,
+    pub dispatch_hold: Option<&'static str>,
     pub inputs: &'a workflow::Inputs,
     pub waiting_snapshot: bool,
     pub compatible: bool,
@@ -75,6 +76,8 @@ impl ReviewContext<'_> {
             "Project paused"
         } else if self.pending {
             "Waiting for synchronization"
+        } else if let Some(reason) = self.dispatch_hold {
+            reason
         } else if assignment.is_none_or(|a| !a.covers(v)) {
             "Review the current project setup on this computer"
         } else if assignment.is_none_or(|a| !a.validation) {
@@ -120,13 +123,13 @@ impl ReviewContext<'_> {
     fn local(&self, c: &Candidate, agent: &str) -> Option<LocalReview> {
         let v = self.view;
         let b = self.settings.bindings.values().find(|b| {
-            identity(self.node, b) == agent
-                && !b.disabled
-                && b.projects.contains(&v.project)
-                && self.settings.check_binding(b, &v.spec).is_ok()
+            identity(self.node, b) == agent && workflow::permitted(self.settings, v, b)
         })?;
         let assignment = self.settings.projects.get(&v.project)?;
-        if !assignment.covers(v) || !assignment.scoped(b).skills.contains("review") {
+        if !assignment.covers(v)
+            || !workflow::registered(v, assignment, b, agent)
+                .is_some_and(|a| a.capabilities.contains("review"))
+        {
             return None;
         }
         let key = format!("{}/review/{}/{agent}", v.project, c.id);
@@ -157,6 +160,8 @@ impl ReviewContext<'_> {
             "Project paused"
         } else if self.pending {
             "Waiting for synchronization"
+        } else if let Some(reason) = self.dispatch_hold {
+            reason
         } else if let Some(reason) =
             self.settings
                 .contribution

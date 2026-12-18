@@ -10,8 +10,17 @@ export type Dialog = 'providers' | 'allocation' | 'licenses' | 'ollama' | 'guide
 export type Role = 'owner' | 'maintainer' | 'contributor' | 'executor';
 export interface Device {id:string; encryption:string; endpoint:string}
 export interface Grant {device:Device;role:Role;expires:number;trusted:boolean}
+export interface WorkerRoles {
+  agents:number;planners:number;authors:number;reviewers:number;independent:number;
+  visual:number;assistants:number;discovery:number;covered:boolean
+}
+export interface TeamCoverage {
+  enrolled:boolean;validation:boolean;visual_checks:boolean;
+  pending:number;restricted:number;delayed:number;unfunded:number;
+  general:WorkerRoles;directed:WorkerRoles
+}
 export interface Project {
-  id:string;name:string;pending:number;tasks:number;done:number;paused:boolean;role:Role
+  id:string;name:string;pending:number;tasks:number;done:number;paused:boolean;role:Role;coverage?:TeamCoverage
 }
 export interface Checkout {
   name:string;remote:string;branch:string;revision:string;entries:string[];omitted:boolean
@@ -170,7 +179,7 @@ export interface Snapshot {
   activity:{time:number;project:string;message:string;error:boolean}[];
   accounts:MapOf<{capacity:number;spent:number;reserve_percent:number;emergency_percent:number;outstanding:MapOf<unknown>;
     cap_micros:number;billed_micros:number;reset:number|null;estimated:boolean}>;
-  bindings:{id:string;agent:string;provider:string;model:string;review_benchmark?:ReviewBenchmark|null;retry_at?:number|null;retry_threads?:number|null;load_ms?:number|null;gpu:boolean;benchmark:{at:number;load_ms:number;peak_mib:number;millis:number;generated:number;passed:string[];failed:string[]}|null;disabled:boolean;budget:boolean;skills:string[];projects:string[];account:string|null}[];
+  bindings:{id:string;agent:string;provider:string;model:string;review_benchmark?:ReviewBenchmark|null;retry_at?:number|null;retry_threads?:number|null;load_ms?:number|null;gpu:boolean;benchmark:{at:number;load_ms:number;peak_mib:number;millis:number;generated:number;passed:string[];failed:string[]}|null;disabled:boolean;budget:boolean;directed_budget?:boolean;skills:string[];projects:string[];account:string|null}[];
   local_backend:'cpu'|'metal'|'cuda';contribution:Contribution;resource_limits:ResourceLimits;limits_hash:string;assigned:boolean;enrolled:boolean;shared_sources?:boolean;replicated_input:boolean;example:boolean;validation:boolean;blocked:string|null;automatic_guest_blocked?:string|null;disk_bytes:number;cache_mib:number;artifact_bytes:number;cache_disk_allowance?:number;sync_mib:number;missing:string[];
   catalog:LocalModel[];
   project_focus?:FocusReport;
@@ -195,7 +204,10 @@ export interface GuestTest {
   arch:string; memory_mib:number; disk_mib:number; boot_millis:[number,number]; elapsed_millis:number;
 }
 
-type Intent = 'doctor' | 'relocate' | 'check_guest' | 'local_template' | 'preview_checkouts' | 'connect_checkouts' | 'game_template' | 'conflux_template' | 'create_example' | 'inspect_repository' | 'inspect_revisions' | 'update_revisions' | 'preview_repository' | 'import_repository' | 'status' | 'portrait' | 'create' | 'update_project' | 'objective' | 'steer' | 'plan' | 'audience' | 'announce' | 'message' | 'mention' | 'respond'
+export interface ReleaseCheck {
+  installed:string;latest:string|null;state:'available'|'current'|'ahead'|'unpublished';page:string
+}
+type Intent = 'doctor' | 'check_release' | 'relocate' | 'check_guest' | 'local_template' | 'preview_checkouts' | 'connect_checkouts' | 'game_template' | 'conflux_template' | 'create_example' | 'inspect_repository' | 'inspect_revisions' | 'update_revisions' | 'preview_repository' | 'import_repository' | 'status' | 'portrait' | 'create' | 'update_project' | 'objective' | 'steer' | 'plan' | 'audience' | 'announce' | 'message' | 'mention' | 'respond'
   | 'note' | 'answer' | 'reopen' | 'cancel' | 'permit' | 'pause' | 'stop_local' | 'contribute' | 'account' | 'billing_history' | 'withdraw' | 'thread' | 'decisions' | 'decision' | 'search'
   | 'withdraw_publisher' | 'symbols' | 'evidence' | 'visual_assessment' | 'patch' | 'invite' | 'join' | 'revoke' | 'ticket' | 'pair' | 'profile' | 'refresh' | 'setup_environment' | 'setup_local' | 'setup_team' | 'project_focus' | 'set_project_focus' | 'model_licenses' | 'set_model_licenses' | 'inspect_ollama' | 'ollama_terms' | 'import_ollama' | 'test_ollama' | 'inspect_cargo' | 'prepare_cargo' | 'remove_cargo' | 'cancel_install' | 'detach' | 'baseline' | 'benchmark_model' | 'adoption' | 'preview_share' | 'share' | 'provider_models' | 'codex_login' | 'codex_logout' | 'cancel_login' | 'setup_provider';
 

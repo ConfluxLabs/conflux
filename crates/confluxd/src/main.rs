@@ -253,6 +253,8 @@ enum Commands {
         #[arg(long, conflicts_with_all=["offline","relay"])]
         loopback: bool,
     },
+    /// Ask the public Conflux repository for its latest stable release. Never installs software.
+    CheckRelease,
     /// Inspect the installed software and default paths without opening the profile or starting work.
     Doctor {
         #[arg(long)]
@@ -586,6 +588,7 @@ async fn main() -> Result<()> {
         }
         Commands::Relocate { confirm } => json!({"op":"relocate","expected":confirm}),
         Commands::CheckGuest => json!({"op":"check_guest"}),
+        Commands::CheckRelease => return print_json(&conflux_runtime::check_release().await?),
         Commands::Doctor { verify } => {
             return print_json(
                 &conflux_runtime::inspect_installation(
