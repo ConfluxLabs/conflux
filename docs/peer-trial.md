@@ -59,6 +59,8 @@ Keep the final JSON lines from every computer. Require `result` equal to `passed
 
 When final synchronization takes at least two seconds, the script emits `catchup` lines roughly every five seconds until it finishes. `missing` is the decision count still outstanding. `pulling` counts active links to this project, and `busy_seconds` is the longest continuous period of activity on one of them. `longest_last_ms` measures the longest of the most recent completed pulls. `failed` counts links whose last pull failed. Where available, `reconnects` counts completed pulls that recovered on a new connection before artifact transfer. **Resources → Peer status** shows the same count per peer for the selected project. The script also emits a final sample if there was such a recovery, even when the wait was short. These samples omit network addresses, failure messages and decision content. A restart clears the daemon’s local counters. Keep the final receipts even if no sample appears.
 
+Two people joining a project at once can change membership halfway through a sync. If both devices still have access, Conflux can start over once with a fresh inventory. Both sides check membership again. This shares the single retry allowed for a stalled connection. A refusal ends the exchange. After artifact transfer starts, any interruption waits for a separate sync with its own transfer limit.
+
 Use the matching source version of the verifier to compare the saved results. Provide one plain UTF-8 log per participant in any order. Only the final JSON lines are required. Keep public device cards and sealed invitations out of the logs you share.
 
 ```sh

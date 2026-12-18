@@ -20,7 +20,7 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 
 ## Exercised paths
 
-In the 0.1.10 preview on Apple Silicon, **273 default Rust tests** passed with **52 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Seventy-five Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
+In the 0.1.10 preview on Apple Silicon, **275 default Rust tests** passed with **52 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Seventy-five Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
 
 | Workflow | Observed result | Limits of this check |
 | --- | --- | --- |
@@ -458,6 +458,12 @@ The packaged 0.1.2 daemon repeated the same schedule. All 6,048 records matched 
 The [simultaneous restart trial](peer-trial.md#check-simultaneous-restarts) with `--initial 2016` reproduced a delay during an inventory page or notification reply after connection setup. Two development builds took roughly 944 and 423 seconds to preload 6,048 decisions before and after optimizing the merge of concurrent notes. Both still had control exchanges that stalled for at least 30 seconds. The runs used fresh data under different host loads. These are individual observations, not a throughput guarantee.
 
 In 0.1.3, the same three-writer scenario preloaded 6,048 decisions in 426.59 seconds. After 18 forced restarts, all three offline restores matched the 6,084 decisions and the original values from each writer. Catch-up after all writers returned took a median 1.03 seconds and a maximum 4.825 seconds. The largest profile reached 62,524,785 bytes. Four inventory exchanges timed out after about five seconds. The recovery counter was still zero at the convergence samples. Other peers could supply the missing data before a retry finished. The separate interrupted-stream tests establish the retry behavior directly.
+
+Two of 70 three-peer setups in an early 0.1.10 build lost the connection when a second invitation changed membership during the first pairing. With the [single retry for membership changes](peer-trial.md), 200 fresh setups on one Mac completed all 1,200 pairing requests and converged. The peers recorded six automatic reconnections. Half the setups used loopback endpoints and half used normal local network endpoints. Each used temporary identities and a paused project with no provider accounts.
+
+A separate `--initial 256 --rounds 15` trial forced 45 process restarts while three peers were writing. Each peer restored the same 858 decisions from its own encrypted backup. The longest catch-up after all three processes came back was 1.03 seconds.
+
+To force the timing directly, run `cargo test --locked --release -p conflux-sync`. The tests advance signed membership between an inventory and each type of follow-up request. They check that access removal returns a denial, repeated changes end the retry, and a request for an artifact cannot repeat within one transfer budget.
 
 The local work rehearsal ran a real model author, validator and two reviews across three profiles. All three reported the same candidate, adopted Git revision and decision history after a restart of each daemon. The offline verifier confirmed one first-pass acceptance in 428.71 seconds. One call was interrupted and had no token report. The other calls reported 5,812 tokens. This run used temporary Git repositories on a single Mac.
 

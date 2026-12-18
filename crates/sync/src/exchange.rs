@@ -1,18 +1,24 @@
 //! A peer may disappear partway through an authenticated exchange. Retry
-//! once on a fresh connection if the control stream stops making progress.
+//! once if the control stream stalls or the signed membership changes.
 //! The outer session deadline covers both attempts and all artifact data.
 use super::*;
 
 pub(super) const IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
-struct Stalled;
-impl fmt::Display for Stalled {
+enum Retry {
+    Stalled,
+    PolicyChanged,
+}
+impl fmt::Display for Retry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("peer stopped responding")
+        f.write_str(match self {
+            Self::Stalled => "peer stopped responding",
+            Self::PolicyChanged => "membership changed during sync",
+        })
     }
 }
-impl std::error::Error for Stalled {}
+impl std::error::Error for Retry {}
 
 pub(super) struct Exchange {
     pub conn: Connection,
@@ -30,7 +36,7 @@ impl Exchange {
                 Ok(result) => result,
                 Err(_) => {
                     self.conn.close(1u32.into(), b"stalled");
-                    Err(Stalled.into())
+                    Err(Retry::Stalled.into())
                 }
             },
         }
@@ -44,7 +50,12 @@ impl Exchange {
             Query::Records { .. } => "records",
             Query::Blob { .. } => "artifact",
         };
-        timed(phase, self.send(query)).await
+        let answer = timed(phase, self.send(query)).await?;
+        if matches!(answer, Answer::Refresh) {
+            self.conn.close(1u32.into(), b"policy changed");
+            return Err(Retry::PolicyChanged.into());
+        }
+        Ok(answer)
     }
 
     async fn send(&self, query: Query) -> Result<Answer> {
@@ -85,7 +96,7 @@ impl Peer {
         idle: Duration,
     ) -> Result<InventoryResult> {
         match self.exchange(a, progress, Some(idle)).await {
-            Err(e) if e.is::<Stalled>() => {
+            Err(e) if e.is::<Retry>() => {
                 // Re-resolve a signed contact if the port changed. Never
                 // redirect the retry to a different project or identity.
                 let fresh = self
@@ -124,12 +135,12 @@ impl Peer {
         )
         .await?;
         let current = db.charter(p)?;
-        ensure!(
-            current.head() == ch.head(),
-            "policy changed while connecting"
-        );
         current.current().grant(&db.identity().id(), now())?;
         ensure!(member(&current, &endpoint), "peer grant expired");
+        if current.head() != ch.head() {
+            conn.close(1u32.into(), b"policy changed");
+            return Err(Retry::PolicyChanged.into());
+        }
         let mut session = Exchange {
             conn,
             project: p.to_owned(),

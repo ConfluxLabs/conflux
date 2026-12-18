@@ -84,10 +84,12 @@ enum Answer {
     },
     Deferred,
     Denied,
+    /// Both grants are still valid, but the inventory was built under an older policy.
+    Refresh,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Progress {
-    /// Recovered a stalled control exchange before any artifact transfer.
+    /// Recovered a stalled or superseded control exchange before any artifact transfer.
     #[serde(default)]
     pub reconnected: bool,
     pub events: usize,
@@ -185,6 +187,12 @@ impl Server {
             let active =
                 member(&ch, &other) && ch.current().grant(&self.db.identity().id(), now()).is_ok();
             let answer = if active {
+                let snapshot = || {
+                    inventory
+                        .as_ref()
+                        .filter(|state| state.project == *p)
+                        .context("request an inventory for this project first")
+                };
                 match req.query {
                     Query::Index {
                         head,
@@ -209,23 +217,17 @@ impl Server {
                             supports_wake: true,
                         }
                     }
+                    // A concurrent invitation can advance the policy while a
+                    // peer is reading pages. Never mix two policy revisions.
+                    _ if snapshot()?.policy != ch.head() => {
+                        inventory = None;
+                        Answer::Refresh
+                    }
                     Query::Wake => {
-                        let state = inventory.as_ref().context("request an inventory first")?;
-                        ensure!(
-                            state.project == *p && state.policy == ch.head(),
-                            "stale inventory"
-                        );
                         self.wake.notify_one();
                         Answer::Acknowledged
                     }
-                    Query::Page { index, objects } => {
-                        let state = inventory.as_ref().context("request an inventory first")?;
-                        ensure!(
-                            state.project == *p && state.policy == ch.head(),
-                            "stale inventory"
-                        );
-                        state.answer(index, objects)?
-                    }
+                    Query::Page { index, objects } => snapshot()?.answer(index, objects)?,
                     Query::Records { ids } => {
                         ensure!(
                             ids.len() <= 16 && ids.iter().all(|s| valid_hash(s)),
@@ -234,12 +236,8 @@ impl Server {
                         Answer::Records(self.db.records(p, &ids)?)
                     }
                     Query::Blob { id, remaining } => {
-                        let state = inventory.as_ref().context("request an inventory first")?;
-                        ensure!(
-                            valid_hash(&id) && state.project == *p && state.policy == ch.head(),
-                            "stale inventory"
-                        );
-                        let bytes = state.object_len(&id).context("unreferenced object")?;
+                        ensure!(valid_hash(&id), "invalid object id");
+                        let bytes = snapshot()?.object_len(&id).context("unreferenced object")?;
                         if bytes > remaining.min((512 * 1024 * 1024u64).saturating_sub(sent)) {
                             Answer::Deferred
                         } else {

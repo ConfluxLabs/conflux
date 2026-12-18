@@ -14,6 +14,9 @@ enum Fault {
     Page,
     Records,
     Wake,
+    Refresh,
+    RefreshTwice,
+    RefreshBlob,
     Deny,
     Revoke,
     Trickle,
@@ -61,7 +64,13 @@ impl Interrupted {
                 conn.closed().await;
                 return Ok(());
             }
-            let data = serde_json::to_vec(&answer)?;
+            let refresh = matches!(
+                (self.fault, step),
+                (Fault::Refresh, Fault::Wake)
+                    | (Fault::RefreshTwice, Fault::Records)
+                    | (Fault::RefreshBlob, Fault::Blob)
+            );
+            let data = serde_json::to_vec(if refresh { &Answer::Refresh } else { &answer })?;
             if self.fault == Fault::Trickle && step == Fault::Records {
                 // More than one idle period in total, never idle for a full period.
                 for chunk in data.chunks(data.len().div_ceil(6)) {
@@ -80,7 +89,7 @@ impl Interrupted {
 impl ProtocolHandler for Interrupted {
     async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
         let first = self.connections.fetch_add(1, Ordering::SeqCst) == 0;
-        if first || self.fault == Fault::Twice {
+        if first || matches!(self.fault, Fault::Twice | Fault::RefreshTwice) {
             let _ = self.respond(conn).await;
             Ok(())
         } else {
@@ -165,6 +174,15 @@ async fn exercise(fault: Fault) -> Result<()> {
             assert_eq!(count(), 1);
             assert!(a.get(&project, &proof).is_err());
         }
+        Fault::RefreshTwice | Fault::RefreshBlob => {
+            let error = run.await.unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<Retry>(),
+                Some(Retry::PolicyChanged)
+            ));
+            assert_eq!(count(), if fault == Fault::RefreshBlob { 1 } else { 2 });
+            assert!(a.get(&project, &proof).is_err());
+        }
         Fault::Twice | Fault::Blob => {
             // Recovery gets the remainder of the outer deadline. An
             // interrupted artifact never causes a second request.
@@ -205,6 +223,14 @@ async fn stalled_control_streams_recover_once_without_repeating_artifacts() -> R
 }
 
 #[tokio::test]
+async fn a_new_membership_can_refresh_once_and_only_before_artifacts() -> Result<()> {
+    for stage in [Fault::Refresh, Fault::RefreshTwice, Fault::RefreshBlob] {
+        timeout(Duration::from_secs(8), exercise(stage)).await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn denial_and_revocation_never_retry_a_stale_grant() -> Result<()> {
     for stage in [Fault::Deny, Fault::Revoke] {
         timeout(Duration::from_secs(8), exercise(stage)).await??;
@@ -217,5 +243,76 @@ async fn progress_refreshes_idle_timer_and_artifacts_keep_the_original_deadline(
     for stage in [Fault::Trickle, Fault::Blob, Fault::Twice] {
         timeout(Duration::from_secs(8), exercise(stage)).await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invitation_invalidates_the_snapshot_but_revocation_denies_the_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = Store::open(dir.path().join("owner"), Identity::generate())?;
+    let caller = Store::open(dir.path().join("caller"), Identity::generate())?;
+    let project = owner.create(ProjectSpec::observe("Pairing", "Join two devices"))?;
+    let invite = |identity: &Identity| {
+        owner.invite(
+            &project,
+            Grant {
+                device: identity.device(),
+                role: Role::Contributor,
+                trusted: false,
+                expires: 0,
+            },
+            600,
+        )
+    };
+    caller.join(&owner.identity().id(), &invite(caller.identity())?)?;
+    let server = Peer::loopback(owner.clone(), 0).await?;
+    let client = Peer::loopback(caller.clone(), 0).await?;
+    let exchange = Exchange {
+        conn: client
+            .router
+            .endpoint()
+            .connect(server.addr(), ALPN)
+            .await?,
+        project: project.clone(),
+        idle: Some(Duration::from_secs(4)),
+    };
+    let index = || -> Result<Query> {
+        Ok(Query::Index {
+            head: caller.charter(&project)?.head(),
+            contact: Box::new(client.server.sign_address(client.address(&project))),
+            known: Map::new(),
+        })
+    };
+    // Hold the next request until a concurrent invite advances the policy.
+    for query in [
+        Query::Wake,
+        Query::Page {
+            index: 0,
+            objects: false,
+        },
+        Query::Records {
+            ids: owner.record_ids(&project)?,
+        },
+        Query::Blob {
+            id: "0".repeat(64),
+            remaining: 4096,
+        },
+    ] {
+        assert!(matches!(
+            exchange.send(index()?).await?,
+            Answer::Index { .. }
+        ));
+        invite(&Identity::generate())?;
+        assert!(matches!(exchange.send(query).await?, Answer::Refresh));
+    }
+    assert!(matches!(
+        exchange.send(index()?).await?,
+        Answer::Index { .. }
+    ));
+    owner.revoke(&project, &caller.identity().id())?;
+    assert!(matches!(exchange.send(Query::Wake).await?, Answer::Denied));
+    exchange.conn.close(0u32.into(), b"done");
+    client.close().await?;
+    server.close().await?;
     Ok(())
 }
