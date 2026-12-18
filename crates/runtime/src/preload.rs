@@ -36,6 +36,18 @@ impl Warm {
         }
     }
 }
+/// Split the device's CPU budget across the enabled CPU workers that could
+/// run together. Leave one core for the host and VM overhead on a shared
+/// machine. The live pressure checks and the user's thread cap still apply.
+fn cpu_share(cores: u16, ceiling: u8, parallel: usize) -> u16 {
+    if parallel < 2 {
+        return u16::MAX;
+    }
+    let budget = usize::from(cores) * usize::from(ceiling) / 100;
+    let available = budget.saturating_sub(usize::from(ceiling < 100));
+    (available / parallel).max(1) as u16
+}
+
 impl Runtime {
     pub(crate) async fn prepare_local(&self, next: &Job) {
         let mut cache = self.warm.lock().await;
@@ -44,6 +56,22 @@ impl Runtime {
         {
             warm.release().await;
         }
+        drop(cache);
+        let Some(worker) = &next.provider else { return };
+        let share = {
+            let state = self.state.lock();
+            let rules = &state.settings.contribution;
+            let parallel = state
+                .adapters
+                .values()
+                .filter(
+                    |p| matches!(&p.binding().endpoint, Endpoint::Local { worker } if !worker.gpu),
+                )
+                .take(usize::from(rules.slots.min(rules.provider_slots.local)))
+                .count();
+            cpu_share(state.health.cores, rules.max_cpu_percent, parallel)
+        };
+        worker.prepare_cpu(share).await;
     }
     fn may_keep(&self, job: &Job) -> bool {
         if self.stop.is_cancelled() || job.token.is_cancelled() {
@@ -92,5 +120,20 @@ impl Runtime {
         {
             warm.release().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_share;
+
+    #[test]
+    fn simultaneous_cold_loads_share_cores_before_pressuring_the_host() {
+        assert_eq!(cpu_share(10, 85, 1), u16::MAX);
+        assert_eq!(cpu_share(10, 85, 2), 3);
+        assert_eq!(cpu_share(10, 85, 3), 2);
+        assert_eq!(cpu_share(10, 100, 2), 5);
+        assert_eq!(cpu_share(0, 85, 2), 1);
+        assert_eq!(cpu_share(2, 60, 16), 1);
     }
 }

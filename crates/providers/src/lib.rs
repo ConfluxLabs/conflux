@@ -11,7 +11,10 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -302,6 +305,8 @@ pub trait Provider: Send + Sync {
         );
         self.generate(prompt, token, s).await
     }
+    /// A per-job CPU share never increases the configured worker limit.
+    async fn prepare_cpu(&self, _threads: u16) {}
     fn cpu_interrupted(&self) {}
     fn retry_threads(&self) -> Option<u16> {
         None
@@ -313,6 +318,7 @@ pub struct Adapter {
     binding: Binding,
     model: Mutex<Option<Worker>>,
     threads: std::sync::Mutex<threads::ThreadBudget>,
+    cpu_share: AtomicU16,
 }
 impl Adapter {
     pub fn new(binding: Binding) -> Result<Self> {
@@ -321,7 +327,17 @@ impl Adapter {
             binding,
             model: Mutex::new(None),
             threads: Default::default(),
+            cpu_share: AtomicU16::new(u16::MAX),
         })
+    }
+    fn launch_threads(&self, worker: &WorkerConfig) -> u16 {
+        if worker.gpu {
+            return worker.threads;
+        }
+        worker
+            .threads
+            .min(self.cpu_share.load(Ordering::Relaxed))
+            .min(self.retry_threads().unwrap_or(worker.threads))
     }
     async fn request(
         &self,
@@ -351,9 +367,7 @@ impl Adapter {
                     Some(w) => w,
                     None => {
                         let mut config = worker.clone();
-                        if let Some(count) = self.retry_threads() {
-                            config.threads = count;
-                        }
+                        config.threads = self.launch_threads(worker);
                         Worker::launch(&config, token).await?
                     }
                 };
@@ -424,6 +438,19 @@ impl Provider for Adapter {
     fn binding(&self) -> &Binding {
         &self.binding
     }
+    async fn prepare_cpu(&self, threads: u16) {
+        if let Endpoint::Local { worker } = &self.binding.endpoint
+            && !worker.gpu
+        {
+            let next = threads.max(1).min(worker.threads);
+            let previous = self.cpu_share.swap(next, Ordering::Relaxed);
+            // A warm worker cannot change its thread pool. Reuse a smaller
+            // one, but retire an oversized one between jobs on this model.
+            if next < previous.min(worker.threads) {
+                self.unload().await;
+            }
+        }
+    }
     fn cpu_interrupted(&self) {
         if let Endpoint::Local { worker } = &self.binding.endpoint
             && !worker.gpu
@@ -431,7 +458,10 @@ impl Provider for Adapter {
             self.threads
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .interrupt(worker.threads, Instant::now());
+                .interrupt(
+                    worker.threads.min(self.cpu_share.load(Ordering::Relaxed)),
+                    Instant::now(),
+                );
         }
     }
     fn retry_threads(&self) -> Option<u16> {
@@ -520,6 +550,46 @@ fn stdio<'a>(cmd: &'a mut Command, empty: &Path) -> &'a mut Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_cpu_share_only_restricts_new_loads_and_respects_existing_backoff() -> Result<()> {
+        let model = conflux_inference::catalog()?.remove(0);
+        for gpu in [false, true] {
+            let worker = WorkerConfig {
+                model: model.name.clone(),
+                threads: 4,
+                gpu,
+                imported: None,
+                executable: "/worker".into(),
+                weights: "/weights".into(),
+            };
+            let adapter = Adapter::new(Binding {
+                id: "fixture".into(),
+                endpoint: Endpoint::Local {
+                    worker: worker.clone(),
+                },
+                payment: Payment::Free,
+                model: model.name.clone(),
+                family: model.family.clone(),
+                context: model.context,
+                skills: BTreeSet::new(),
+                projects: BTreeSet::new(),
+                disabled: false,
+            })?;
+            assert_eq!(adapter.launch_threads(&worker), 4);
+            adapter.prepare_cpu(2).await;
+            assert_eq!(adapter.launch_threads(&worker), if gpu { 4 } else { 2 });
+            assert_eq!(adapter.retry_threads(), None);
+            adapter.prepare_cpu(16).await;
+            assert_eq!(adapter.launch_threads(&worker), 4);
+            adapter.prepare_cpu(2).await;
+            adapter.cpu_interrupted();
+            adapter.prepare_cpu(16).await;
+            assert_eq!(adapter.launch_threads(&worker), if gpu { 4 } else { 1 });
+            assert_eq!(adapter.retry_threads(), if gpu { None } else { Some(1) });
+        }
+        Ok(())
+    }
+
     #[test]
     fn extended_stream_window_applies_only_to_local_workers() {
         for hosted in [

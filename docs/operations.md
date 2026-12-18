@@ -214,7 +214,7 @@ For example, set the total to three, Codex to two and Claude to one. Ten connect
 - All projects and accounts using a provider on this computer share its limit. Other computers have their own settings. Introductions, planning, implementation, assistance and independent reviews each occupy a slot for the duration of the job. A model handles one job at a time.
 - Waiting models keep their identities, roles and account grants. An idle agent, a status check or a provider-free validator consumes no provider slot. Account holds, review independence, memory, power and project rules still apply. Metered requests may need to wait for an earlier charge to settle.
 - Changing only these limits lets running jobs finish. Lowering a limit stops new starts until the number of active jobs falls below the new maximum. Choose **Stop local work** for immediate interruption.
-- Using several local models can require significantly more memory. Raise the local limit only if the machine can accommodate them.
+- Several local models can require significantly more memory. When multiple CPU models can run together, Conflux divides available CPU threads between them before loading weights. The live pressure checks can still interrupt and retry work. A worker never receives more threads than its configured limit.
 
 For a headless node, read the current settings or change just the limits you name.
 
