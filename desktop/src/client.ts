@@ -85,6 +85,18 @@ export function inFocus(policy:ProjectMode,project:string) {
 export function focusLabel(policy:ProjectMode) {
   return policy.mode==='full'?'Full focus':policy.mode==='weighted'?'Weighted':'Dynamic';
 }
+export type GoalComparison='at_most'|'at_least';
+export type GoalPolicy={persistent:boolean;target?:{check:string;comparison:GoalComparison;value:string;recipe:string}};
+export type GoalStatus={
+  phase:string;problem:string|null;completed:number;tasks:number;continuations:number;
+  candidate:string|null;observations:{check:string;passed:boolean;proof:string;reviewer:string|null;available:boolean}[]
+};
+export function resumeLabel(d:Snapshot,id:string) {
+  const saved=d.resumptions?.[id];
+  if(!saved || !['suspended','rejected','ready'].includes(d.states[id]) ||
+    !d.bids.some(b=>b.task===id)) return undefined;
+  return saved.correction?'Ready to correct':'Ready to resume';
+}
 export interface Objective {id:string;title:string;priority:string;revision:number;created:number;planned:boolean}
 export interface Task {
   id:string;objective:string;revision:number;priority:string;created:number;round:number;accepted:string|null;
@@ -130,6 +142,7 @@ export interface Contribution {
 }
 export interface View {
   project:string;spec:Spec;paused:boolean;project_paused:boolean;organization_paused:boolean;epoch:number;snapshot:{manifest:string;bytes:number}|null;
+  goals?:MapOf<GoalPolicy>;continuations?:string[];
   objectives:MapOf<Objective>;tasks:MapOf<Task>;attempts:MapOf<Attempt>;candidates:MapOf<Candidate>;
   agents:MapOf<Agent>;knowledge:MapOf<Note>;note_order?:string[];messages:Message[];conflicts:MapOf<string>
 }
@@ -176,6 +189,8 @@ export interface Snapshot {
     outstanding:null|{id:string;merged:number;staged:number;repositories:number;stale:boolean}
   };
   projects:Project[];view:View|null;spec_hash:string|null;policy:{owner:string;publisher:string;grants:MapOf<Grant>;allow_publish:boolean}|null;
+  goal_status?:MapOf<GoalStatus>;
+  resumptions?:MapOf<{attempt:string;used:number;limit:number;correction:boolean;next_step:string|null}>;
   active_attempts:MapOf<string>;preferred_candidates:MapOf<string>;
   states:MapOf<string>;gates:MapOf<string>;experience:MapOf<{personal:MapOf<number>;version:MapOf<number>;family:MapOf<number>}>;
   pending_evidence?:MapOf<string[]>;
@@ -183,7 +198,7 @@ export interface Snapshot {
   validation_queue?:MapOf<{reason:string;needs_another_device:boolean;remote:number;remote_online:number}>;
   review_queue:MapOf<{remaining:number;eligible:number;remote:number;remote_online:number;need_family:boolean;split:boolean;
     local:{agent:string;reason:string;retry_at:number|null}[]}>;
-  metrics:MapOf<number>;waiting:MapOf<string[]>;bids:{task:string;agent:string;score:number;probability:number;exploring:boolean;estimated_tokens:number;estimated_seconds:number;first_pass:number;review_effort:number;funding:{route:'local'|'included'|'metered';scarcity:number}}[];
+  metrics:MapOf<number>;waiting:MapOf<string[]>;bids:{task:string;agent:string;score:number;probability:number;exploring:boolean;continuing?:boolean;estimated_tokens:number;estimated_seconds:number;first_pass:number;review_effort:number;funding:{route:'local'|'included'|'metered';scarcity:number}}[];
   model_usage:{agent:string;model:string;provider:string;activity:string;calls:number;failures:number;interruptions:number;
     input:number;output:number;unreported:number;millis:number;peak_mib:number;updated:number}[];
   jobs:{key:string;project:string;task:string|null;agent:string|null;started:number;label:string;provider?:string|null;

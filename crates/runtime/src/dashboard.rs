@@ -39,6 +39,7 @@ impl Outcomes {
         let mut out = Self::default();
         for o in v.objectives.values() {
             if o.planned
+                && v.goal_problem(o).is_none()
                 && v.tasks
                     .values()
                     .filter(|t| t.objective == o.id && t.revision == o.revision)
@@ -274,6 +275,7 @@ impl Runtime {
         let mut review_queue = Map::new();
         let mut validation_queue = Map::new();
         let mut pending_evidence = Map::new();
+        let mut goal_status = Map::new();
         let mut offers = vec![];
         let mut waiting = Map::<Vec<String>>::new();
         let mut work_retries = Map::<u64>::new();
@@ -351,6 +353,7 @@ impl Runtime {
                 }
             }
             let inputs = workflow::Inputs::local(&self.db, v)?;
+            goal_status = goals::summaries(v, &states, &preferred_candidates, &inputs);
             shared_sources = inputs.snapshot(v)
                 && self.db.pending(&v.project)? == 0
                 && v.snapshot.as_ref().is_some_and(|s| {
@@ -455,7 +458,7 @@ impl Runtime {
                     .values()
                     .filter(|t| workflow::directed(t.priority) == high)
                 {
-                    use conflux_scheduler::{eligible, failures};
+                    use conflux_scheduler::eligible;
                     let state = states[&t.id];
                     if !matches!(
                         state,
@@ -485,11 +488,12 @@ impl Runtime {
                         ));
                     } else if let Some(problem) = cargo_problem {
                         reasons.insert(problem.to_string());
+                    } else if v.recovery(t).is_some() && !inputs.task(v, t) {
+                        reasons.insert("Waiting for the saved draft, check results or dependency files to synchronize.".into());
                     } else if waiting_snapshot || !inputs.task(v, t) {
                         reasons.insert("Waiting for the signed snapshot or dependency artifacts. Check synchronization and local storage.".into());
-                    } else if failures(v, t) >= 3 {
-                        reasons
-                            .insert("Waiting for maintainer guidance after three failures".into());
+                    } else if v.attempts_used(t) >= ROUND_LIMIT {
+                        reasons.insert("Waiting for guidance after three work attempts".into());
                     } else if agents.is_empty() {
                         reasons.insert("Connect a worker to this project".into());
                     } else {
@@ -689,6 +693,10 @@ impl Runtime {
             .zip(selected_policy.as_ref())
             .filter(|(v, _)| !v.spec.repos.is_empty())
             .map(|(v, p)| self.publication_info(v, p, &settings));
+        let resumptions = selected_view
+            .as_ref()
+            .map(|v| goals::resumptions(v, &states, compact, focus))
+            .unwrap_or_default();
         let passed = if compact {
             selected_view
                 .as_mut()
@@ -708,6 +716,8 @@ impl Runtime {
             "decision_count":decision_count,"decision_digest":decision_digest,
             "decision_limits":decision_limits
         });
+        dashboard["goal_status"] = json!(goal_status);
+        dashboard["resumptions"] = json!(resumptions);
         let installation = self.state.lock().installation.clone();
         let cargo = selected_view
             .as_ref()
@@ -822,7 +832,14 @@ impl HistoryRow {
             Profile { agent } => format!("Recorded profile for {}", agent.profile.name),
             Objective {
                 revision, title, ..
+            }
+            | Goal {
+                revision, title, ..
             } => format!("Objective revision {revision} · {title}"),
+            Continue { attempt, .. } => format!(
+                "Draft ready to continue · {}",
+                task(&v.attempts.get(&attempt)?.task)
+            ),
             Opportunity { title, .. } => format!("Proposed maintenance · {title}"),
             Plan { tasks, .. } => format!(
                 "Accepted a plan with {} {}",

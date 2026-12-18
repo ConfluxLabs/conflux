@@ -1,11 +1,66 @@
 """No accounts, subprocesses, network, model files or VM required."""
 from copy import deepcopy
 import json
+from pathlib import Path
+import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from team_trial import assess, decision_receipt, participants, verify_scope
+from verify_peer_os import Linux, goal_progress, launch
+
+
+class LinuxPeer(unittest.TestCase):
+    def test_retry_only_an_early_clock_stall_before_the_bridge_starts(self):
+        stall = (b"tsc: Unable to calibrate against PIT\n"
+                 b"tsc: Marking TSC unstable due to could not calculate TSC khz\r\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for bootlog, ready, retry in [(stall, [], True), (stall, [1], False),
+                                          (stall + b"userspace started", [], False),
+                                          (b"kernel panic", [], False)]:
+                (root / "console.log").write_bytes(bootlog)
+                first, second = Mock(), Mock()
+                first.poll.return_value = None
+                with patch("verify_peer_os.boot", side_effect=[first, second]) as boot, \
+                        patch("verify_peer_os.select.select", return_value=(ready, [], [])), patch("builtins.print"):
+                    self.assertIs(launch(None, root, 1, 2), second if retry else first)
+                    self.assertEqual(boot.call_count, 1 + retry)
+                    self.assertEqual(first.kill.called, retry)
+                    self.assertEqual(first.communicate.called, retry)
+
+    def test_close_only_tolerates_a_broken_pipe_after_reaping(self):
+        for error in (BrokenPipeError(), OSError("storage failure")):
+            proc = Mock()
+            proc.poll.return_value = None
+            proc.stdout.read.return_value = b""
+            proc.stdin.close.side_effect = error
+            proc.stdin.flush.side_effect = BrokenPipeError()
+            node = Linux(proc, None, 0)
+            with self.assertRaises(BrokenPipeError):
+                node.send(b"B")
+            if isinstance(error, BrokenPipeError):
+                node.close()
+            else:
+                with self.assertRaisesRegex(OSError, "storage failure"):
+                    node.close()
+            proc.wait.assert_called_once_with(timeout=10)
+            proc.stdout.close.assert_called_once()
+
+    def test_remote_progress_requires_the_right_goal_and_completion(self):
+        view = dict(objectives={"a": {}}, goals={"a": dict(persistent=True)})
+        status = dict(phase="Awaiting integration", completed=0, tasks=1)
+        state = dict(view=view, goal_status={"a": status})
+        self.assertEqual(goal_progress(state, "Awaiting integration"), status)
+        status["phase"] = "Completed"
+        with self.assertRaisesRegex(ValueError, "progress"):
+            goal_progress(state, "Completed")
+        status["completed"] = 1
+        self.assertEqual(goal_progress(state, "Completed"), status)
+        view["goals"]["a"]["target"] = {"check": "extra"}
+        with self.assertRaisesRegex(ValueError, "signed goal"):
+            goal_progress(state)
 
 
 class TeamScope(unittest.TestCase):
@@ -74,12 +129,23 @@ class TeamScope(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 participants(self.state, "alpha", "trial", True, {**agreed, key:agreed[key]+1})
 
+    def test_persistent_goal_must_match_the_local_exercise_even_with_different_ids(self):
+        sample = deepcopy(self.expected)
+        sample["objectives"] = {"local": next(iter(sample["objectives"].values()))}
+        sample["goals"] = {"local": dict(persistent=True)}
+        self.state["view"]["goals"] = {"obj": dict(persistent=True)}
+        verify_scope(self.state, sample, "alpha")
+        self.state["view"]["goals"]["obj"]["target"] = dict(check="unapproved")
+        with self.assertRaises(RuntimeError):
+            verify_scope(self.state, sample, "alpha")
+
     def test_no_change_to_test_inputs_or_local_provider_grants(self):
         verify_scope(self.state, self.expected, "alpha")
         for edit in (
             lambda s: s["view"]["spec"]["checks"].append("extra"),
             lambda s: s["view"].update(snapshot="other"),
             lambda s: s["view"]["objectives"]["obj"].update(title="edited"),
+            lambda s: s["view"].update(goals={"obj": dict(persistent=True)}),
             lambda s: s["policy"].update(allow_publish=True),
             lambda s: s["bindings"].append(dict(provider="local",projects=["other"])),
             lambda s: s["bindings"].append(dict(provider="external",projects=["trial"])),

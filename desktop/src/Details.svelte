@@ -1,10 +1,11 @@
 <script lang="ts">
   import { untrack, onMount } from 'svelte';
-  import { request, short, number, elapsed, type Note } from './client';
+  import { request, short, number, elapsed, resumeLabel, type Note } from './client';
   import { Download, FileText, ChevronRight, Copy, MessageCircle, LifeBuoy, ShieldCheck, CheckCircle2, CircleAlert, LoaderCircle } from '@lucide/svelte';
   import type {Desk} from './workspace.svelte';
   import DecisionStatus from './DecisionStatus.svelte';
   import Badge from './Badge.svelte';
+  import GoalProgress from './GoalProgress.svelte';
   import VisualReview from './VisualReview.svelte';
   import ReviewMeasurement from './ReviewMeasurement.svelte';
   import BaselineComparison from './BaselineComparison.svelte';
@@ -14,6 +15,7 @@
   let d=$derived(ws.data!);
   let view=$derived(ws.view);
   let task=$derived(view?.tasks[id]);
+  let resume=$derived(d.resumptions?.[id]);
   let affected=$derived.by(()=>{
     if(!task?.accepted)return [];
     const found=new Set([id]);
@@ -37,7 +39,7 @@
   let confirm=$state(false);
   type Change={repo:string;path:string;data:string|null;before:string|null};
   type Evidence={version?:number;truncated?:boolean;summary?:string;changes?:Change[];screenshot?:string;stdout?:string;stderr?:string;status?:number;check?:string;accepted?:boolean;reason?:string;artifact?:string};
-  type Validation={problem:string|null;expected_stdout?:string|null;capture_after_stdout?:string|null;monitored?:boolean;historical?:boolean};
+  type Validation={problem:string|null;goal?:string|null;expected_stdout?:string|null;capture_after_stdout?:string|null;monitored?:boolean;historical?:boolean};
   let report=$state.raw<Evidence|null>(null);
   let validation=$state.raw<Validation|null>(null);
   let failure=$state('');
@@ -140,6 +142,7 @@
       {@const passed=validation?.problem===null}
       <div class="line"><h3>{report.check}</h3><Badge value={passed?'passed':'failed'} text={(passed?'Passed':report.truncated?'Incomplete':'Failed')+' · exit '+report.status}/></div>
       {#if validation?.historical}<small>Checked against the project settings for the original proposal.</small>{/if}
+      {#if validation?.goal}<strong>{validation.goal}</strong>{/if}
       {#if validation?.problem}<p class="amber">{validation.problem}</p>{/if}
       {#if validation?.expected_stdout}<h4>Required standard output</h4><pre>{validation.expected_stdout}</pre>{/if}
       {#if validation?.capture_after_stdout}<h4>Required line before display capture</h4><pre>{validation.capture_after_stdout}</pre>{/if}
@@ -154,8 +157,19 @@
   <p class="muted" role="status">Loading full work details…</p>
 {:else if kind==='task'&&task}
   <div class="stack">
-    <div class="row"><Badge value={d.states[id]}/><Badge value={task.work.risk}/><span class="space"></span><button class="text-btn" onclick={()=>ws.copy(id)}>Copy task ID<Copy size={13}/></button></div>
+    <div class="row"><Badge value={resumeLabel(d,id)?'ready':d.states[id]} text={resumeLabel(d,id)}/><Badge value={task.work.risk}/><span class="space"></span><button class="text-btn" onclick={()=>ws.copy(id)}>Copy task ID<Copy size={13}/></button></div>
     <h3>{task.work.title}</h3>
+    {#if task.revision===view?.objectives[task.objective]?.revision}
+      <GoalProgress {ws} objective={task.objective}/>
+    {/if}
+    {#if resume}
+      <div class="hint"><FileText size={16}/>
+        <div><strong>{resume.correction?'Source edits saved for correction':'Draft saved'}</strong>
+          <small>{resume.used} of {resume.limit} attempts used this round</small>
+          {#if resume.next_step}<p class="criterion">Next step from the previous agent</p><p class="user-text">{resume.next_step}</p>{/if}
+        </div>
+      </div>
+    {/if}
     {#if task.accepted&&d.states[id]==='completed'}
       <button class="list-item" onclick={()=>ws.open('review',task!.accepted!)}>
         <CheckCircle2 class="mint" size={17}/><span class="grow">{view?.spec.repos.length?'View integrated change':'View approved document'}</span><ChevronRight size={15}/>
@@ -180,6 +194,7 @@
         {#each ws.attempts.filter(a=>a.task===id) as a}
           <article class="item">
             <div class="line"><strong>{ws.name(a.agent)}</strong><code>{short(a.id)}</code></div>
+            {#if view?.continuations?.includes(a.id)}<small class="lilac">Saved for the next attempt</small>{/if}
             {#if a.failure}<p class="error">{a.failure}</p>{:else}<p>{a.checkpoint||'Claimed'}</p>{/if}
             {#if a.result}<button class="text-btn" onclick={()=>ws.open('review',a.result!)}>Candidate · {short(a.result)}<ChevronRight size={14}/></button>{/if}
           </article>

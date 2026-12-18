@@ -33,7 +33,7 @@ class DashboardScope(unittest.TestCase):
                 self.setup_env("--scenario", "safeguards", grant)
 
     def test_setup_uses_only_an_offline_daemon_and_disposable_projects(self):
-        for action in ("focus", "connect", "providers"):
+        for action in ("focus", "connect", "providers", "goals"):
             with patch.dict(os.environ, {"CODEX_HOME":"/private", "CONFLUX_TEST_LOCAL_TEAM":"1",
                                          "CONFLUX_HOME":"/private", "SSH_AUTH_SOCK":"private"}):
                 env = self.setup_env("--scenario", action)

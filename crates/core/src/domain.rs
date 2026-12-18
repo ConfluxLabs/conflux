@@ -844,6 +844,13 @@ pub enum Action {
         priority: Priority,
         revision: u32,
     },
+    Goal {
+        id: Id,
+        title: String,
+        priority: Priority,
+        revision: u32,
+        goal: crate::Goal,
+    },
     Opportunity {
         basis: Id,
         agent: Id,
@@ -875,6 +882,12 @@ pub enum Action {
         suspend: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continued_from: Option<Id>,
+    },
+    Continue {
+        attempt: Id,
+        summary: String,
+        artifact: Id,
+        usage: Usage,
     },
     Failed {
         attempt: Id,

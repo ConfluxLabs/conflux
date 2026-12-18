@@ -433,6 +433,11 @@ async fn automatic_exercise(distributed: bool) -> Result<()> {
             title: conflux_project::SAMPLE_TITLE.trim().to_owned(),
             priority: Priority::Directed,
             from_baseline: None,
+            goal: Some(GoalInput {
+                expected: digest(&rt.db.view(&project)?.spec),
+                persistent: true,
+                target: None,
+            }),
         }).await?;
         let mut last=String::new();
         loop {

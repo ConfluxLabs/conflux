@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Desk } from './workspace.svelte';
-  import { samples, elapsed, label, rate, short, number } from './client';
+  import { samples, elapsed, label, rate, short, number, resumeLabel } from './client';
   import Portrait from './Portrait.svelte';
   import Badge from './Badge.svelte';
+  import GoalProgress from './GoalProgress.svelte';
   import TaskCard from './TaskCard.svelte';
   import { ListTree, ArrowUpRight, UsersRound, Search, ChevronRight, GitMerge, CheckCheck, ShieldCheck, CircleAlert,
     MessageCircle, Network, CornerDownRight, PanelsTopLeft, List, CircleDashed, PencilRuler, RotateCcw } from '@lucide/svelte';
@@ -108,11 +109,28 @@
       <button class:selected={list} title="List" aria-label="List" onclick={()=>list=true}><List size={16}/></button>
     </div>
   </div>
+  {#if objective && view?.objectives[objective] && (view.goals?.[objective] || ws.manage)}
+    <div class="panel row">
+      <div class="grow">
+        {#if view.goals?.[objective]}
+          <GoalProgress {ws} {objective}/>
+        {:else}
+          <small>Revision {view.objectives[objective].revision}</small>
+        {/if}
+      </div>
+      {#if ws.manage}
+        <button class="small-btn" onclick={()=>ws.open('steer',objective)}>
+          {view.goals?.[objective]?'Revise goal':'Revise objective'}
+        </button>
+      {/if}
+    </div>
+  {/if}
   {#if list}
     <section class="panel">
       {#each tasks as t}
+        {@const resume=resumeLabel(d,t.id)}
         <button class="list-item bare" onclick={()=>ws.open('task',t.id)}>
-          <Badge value={d.states[t.id]}/><div class="grow"><strong>{t.work.title}</strong><small>{t.work.domain} · {label(t.priority)} · Revision {t.revision}</small></div>
+          <Badge value={resume?'ready':d.states[t.id]} text={resume}/><div class="grow"><strong>{t.work.title}</strong><small>{t.work.domain} · {label(t.priority)} · Revision {t.revision}</small></div>
           <Badge value={t.work.risk}/><ChevronRight size={16}/>
         </button>
       {:else}<div class="empty"><ListTree/>No matching tasks</div>{/each}
@@ -120,7 +138,7 @@
   {:else}
     <div class="board">
       {#each columns as col}
-        {@const subset=tasks.filter(t=>col.states.includes(d.states[t.id]))}
+        {@const subset=tasks.filter(t=>col.states.includes(resumeLabel(d,t.id)?'ready':d.states[t.id]))}
         <section class="column">
           <div class="column-label"><i class={col.color}></i>{col.label}<small>{subset.length}</small></div>
           {#each subset as t}

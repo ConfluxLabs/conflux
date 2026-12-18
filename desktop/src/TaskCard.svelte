@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Desk } from './workspace.svelte';
   import type { Task } from './client';
-  import { elapsed, label, size } from './client';
+  import { elapsed, label, size, resumeLabel } from './client';
   import Portrait from './Portrait.svelte';
   import Badge from './Badge.svelte';
   import { CircleAlert, CornerDownRight, MessageCircle, CheckCheck, GitMerge, Hourglass } from '@lucide/svelte';
@@ -10,6 +10,7 @@
   const d=$derived(ws.data!);
   const v=$derived(ws.view!);
   const state=$derived(d.states[t.id]);
+  const resume=$derived(resumeLabel(d,t.id));
   // Use the exact claim and integration choice the daemon made. A concurrent
   // attempt and an older result may both be visible in the attempt history.
   const active=$derived(v.attempts[d.active_attempts?.[t.id]]);
@@ -41,7 +42,7 @@
     {:else if t.priority==='critical'}<small class="amber">Critical</small>{:else}<small>{t.work.domain}</small>{/if}
   </div>
   <h3>{heading}</h3>
-  <Badge value={state}/>
+  <Badge value={resume?'ready':state} text={resume}/>
   {#if t.question}
     <div class="row amber"><MessageCircle size={14}/>Needs input</div>
   {:else if needed.length}

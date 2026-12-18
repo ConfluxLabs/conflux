@@ -69,6 +69,10 @@ pub struct Attempt {
     pub updated: u64,
     #[serde(default)]
     pub contributors: BTreeSet<Id>,
+    /// A newly pinned draft or reopened proposal has a different encoding
+    /// from its source. Conversion alone is not progress by the new agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_draft: Option<Id>,
     pub checkpoint: Option<String>,
     pub artifact: Option<Id>,
     pub suspended: bool,
@@ -100,6 +104,10 @@ pub struct VisualReview {
 pub struct Candidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebased_from: Option<Id>,
+    /// Freeze applicability on submission so later publications, corrections
+    /// and objective revisions cannot reinterpret historical check results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<Target>,
     pub id: Id,
     pub attempt: Id,
     pub task: Id,
@@ -362,6 +370,14 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publication_order: Vec<Id>,
     pub objectives: Map<Objective>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub goals: Map<crate::Goal>,
+    /// IDs in signed replay order. No wall clock determines the next draft.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<Id>,
+    /// Most recent recoverable attempt per persistent task, in event order.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub recovery_points: Map<Id>,
     pub tasks: Map<Task>,
     pub agents: Map<Agent>,
     pub attempts: Map<Attempt>,
@@ -592,6 +608,7 @@ impl View {
             return State::Completed;
         }
         if t.question.is_some()
+            || self.goal_problem(&self.objectives[&t.objective]).is_some()
             || t.work
                 .depends
                 .iter()
@@ -625,6 +642,9 @@ impl View {
             } else {
                 State::Claimed
             };
+        }
+        if rejected && self.recovery(t).is_some_and(|a| a.result.is_some()) {
+            return State::Rejected;
         }
         if self
             .attempts
@@ -689,6 +709,11 @@ impl View {
 
     pub fn winner(&self, task: &str) -> Option<&Candidate> {
         let t = self.tasks.get(task)?;
+        if self.goals.contains_key(&t.objective)
+            && self.goal_problem(&self.objectives[&t.objective]).is_some()
+        {
+            return None;
+        }
         self.candidates
             .values()
             .filter(|c| {
@@ -754,6 +779,9 @@ impl View {
                 && self.objectives[&t.objective].revision == t.revision,
             "task is closed"
         );
+        if let Some(reason) = self.goal_problem(&self.objectives[&t.objective]) {
+            anyhow::bail!(reason);
+        }
         Ok(t)
     }
     fn own_attempt(&self, id: &str, event: &Event) -> Result<&Attempt> {
@@ -763,7 +791,8 @@ impl View {
             a.epoch == self.epoch
                 && a.round == self.live_task(&a.task)?.round
                 && a.result.is_none()
-                && a.failure.is_none(),
+                && a.failure.is_none()
+                && !(a.suspended && self.persistent(&self.tasks[&a.task])),
             "obsolete attempt"
         );
         Ok(a)
@@ -937,7 +966,21 @@ impl View {
                 title,
                 revision,
                 priority,
+            }
+            | Goal {
+                id,
+                title,
+                revision,
+                priority,
+                ..
             } => {
+                let goal = if let Goal { goal, .. } = &e.action {
+                    ensure!(grant.maintain(), "goal changes require a maintainer");
+                    goal.check(&self.spec)?;
+                    Some(goal)
+                } else {
+                    None
+                };
                 ensure!(
                     valid_name(id) && !title.trim().is_empty() && title.len() <= 16384,
                     "invalid objective"
@@ -959,6 +1002,11 @@ impl View {
                         .any(|o| o.id != *id && o.title.trim().eq_ignore_ascii_case(title.trim())),
                     "objective already exists"
                 );
+                if let Some(goal) = goal {
+                    self.goals.insert(id.clone(), goal.clone());
+                } else {
+                    self.goals.remove(id);
+                }
                 self.objectives.insert(
                     id.clone(),
                     crate::Objective {
@@ -1044,8 +1092,23 @@ impl View {
                     .context("unknown objective")?;
                 ensure!(o.revision == *revision && !o.planned, "plan superseded");
                 check_plan(tasks)?;
+                let target = self.goals.get(objective).and_then(|g| g.target.as_ref());
+                if let Some(target) = target {
+                    target.check_recipe(&self.spec)?;
+                    ensure!(
+                        tasks.iter().all(|w| w.criteria.len() < 32),
+                        "reserve one criterion for the objective target"
+                    );
+                }
                 for w in tasks {
                     let mut work = w.clone();
+                    if let Some(target) = target {
+                        // Bind the target to the work basis and candidate ID on every peer.
+                        work.criteria.push(format!(
+                            "On the final combined change only, {}.",
+                            target.description()
+                        ));
+                    }
                     work.risk = std::iter::once(&o.title)
                         .chain(std::iter::once(&w.title))
                         .chain(&w.criteria)
@@ -1144,6 +1207,7 @@ impl View {
                             epoch: p.epoch,
                             updated: e.time,
                             contributors: BTreeSet::new(),
+                            restored_draft: None,
                             checkpoint: None,
                             artifact: None,
                             suspended: false,
@@ -1171,26 +1235,39 @@ impl View {
             } => {
                 let active = self.own_attempt(attempt, e)?;
                 ensure!(active.started || *suspend, "no running attempt");
-                let previous = if let Some(key) = continued_from {
+                let (previous, converted) = if let Some(key) = continued_from {
                     let old = self.attempts.get(key).context("missing earlier attempt")?;
+                    let correction = self.correction(old);
+                    let moved = old.basis != active.basis
+                        && active.basis == digest(&self.spec)
+                        && self
+                            .previous_inputs(&self.tasks[&active.task], old)
+                            .is_some();
+                    let saved_draft = (old.suspended || old.failure.is_some())
+                        && old.artifact.is_some()
+                        && (&old.artifact == artifact || (moved && artifact.is_some()));
+                    // A correction is a new draft of the source edits. Its bytes
+                    // differ from the rejected candidate and exclude generated
+                    // outputs. This grants authorship only, never approval.
                     ensure!(
                         key != attempt
                             && old.task == active.task
                             && old.round == active.round
                             && old.epoch == active.epoch
-                            && old.basis == active.basis
-                            && (old.suspended || old.failure.is_some())
-                            && old.artifact.is_some()
-                            && &old.artifact == artifact
+                            && (old.basis == active.basis || moved)
+                            && (saved_draft || (correction.is_some() && artifact.is_some()))
                             && !active.suspended
                             && active.artifact.is_none(),
                         "unrelated or inactive handoff"
                     );
                     let mut names = old.contributors.clone();
+                    if let Some(candidate) = correction {
+                        names.extend(candidate.authors.iter().cloned());
+                    }
                     names.insert(old.agent.clone());
-                    names
+                    (names, moved || correction.is_some())
                 } else {
-                    BTreeSet::new()
+                    (BTreeSet::new(), false)
                 };
                 ensure!(
                     summary.len() <= 8192 && artifact.as_deref().is_none_or(valid_hash),
@@ -1199,11 +1276,40 @@ impl View {
                 let a = self.attempts.get_mut(attempt).unwrap();
                 a.updated = e.time;
                 a.contributors.extend(previous);
+                if converted {
+                    a.restored_draft.clone_from(artifact);
+                }
                 a.checkpoint = Some(summary.clone());
                 if let Some(id) = artifact {
                     a.artifact = Some(id.clone());
                 }
                 a.suspended |= *suspend;
+            }
+            Continue {
+                attempt,
+                summary,
+                artifact,
+                usage,
+            } => {
+                let a = self.own_attempt(attempt, e)?;
+                let t = &self.tasks[&a.task];
+                ensure!(
+                    a.started
+                        && !a.suspended
+                        && a.until > e.time
+                        && (a.basis == digest(&self.spec) || self.previous_inputs(t, a).is_some())
+                        && a.artifact.as_ref() == Some(artifact)
+                        && summary.len() <= 1024
+                        && substantive(summary)
+                        && self.can_continue(t, attempt, artifact),
+                    "a continuation needs a new saved draft, a next step and room in this round"
+                );
+                let a = self.attempts.get_mut(attempt).unwrap();
+                a.updated = e.time;
+                a.checkpoint = Some(summary.clone());
+                a.usage = usage.clone();
+                a.suspended = true;
+                self.continuations.push(attempt.clone());
             }
             Failed {
                 attempt,
@@ -1284,6 +1390,10 @@ impl View {
                     .collect();
                 let c = Candidate {
                     rebased_from: rebased_from.clone(),
+                    measurement: self
+                        .final_target(t)
+                        .filter(|_| a.basis == digest(&self.spec))
+                        .cloned(),
                     id: key.clone(),
                     attempt: attempt.clone(),
                     task: t.id.clone(),
@@ -1864,6 +1974,7 @@ impl View {
                 self.tasks.get_mut(task).unwrap().cancelled = true;
             }
         }
+        self.record_recovery(&e.action);
         Ok(())
     }
 }

@@ -46,9 +46,14 @@ impl Runtime {
                     && let Ok(report) = serde_json::from_slice::<Report>(&bytes)
                     && report.check == finding.check
                     && report.reviewer.as_ref() == reviewer
-                    && let Some(text) = report.failure_excerpt(&view.spec, &c.artifact)
                 {
-                    add(text);
+                    if let Some(text) = report.failure_excerpt(&view.spec, &c.artifact) {
+                        add(text);
+                    } else if report.verify(&view.spec, &c.artifact).is_ok()
+                        && let Err(problem) = goals::verify_report(view, c, &report)
+                    {
+                        add(problem.to_string());
+                    }
                 }
             }
         }

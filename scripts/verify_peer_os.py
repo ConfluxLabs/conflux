@@ -9,6 +9,7 @@ import argparse
 import json
 from pathlib import Path
 import queue
+import select
 import shutil
 import socket
 import stat
@@ -37,6 +38,31 @@ def read_binary(path):
 
 
 def launch(args, tmp, host_port, linux_port, *, prepare=None):
+    """Retry once only when emulated x86 hangs calibrating its early clock."""
+    proc = boot(args, tmp, host_port, linux_port, prepare=prepare)
+    try:
+        # Wait without consuming the first bridge frame. Never replay an
+        # exercise that could have started, or a failure after userspace.
+        ready, _, _ = select.select([proc.stdout], [], [], 25)
+        log = tmp / "console.log"
+        if ready or proc.poll() is not None or not log.is_file():
+            return proc
+        with log.open("rb") as stream:
+            console = stream.read(65537)
+        if (len(console) > 65536 or b"Unable to calibrate against PIT" not in console
+                or not console.rstrip().endswith(b"tsc: Marking TSC unstable due to could not calculate TSC khz")):
+            return proc
+    except BaseException:
+        proc.kill()
+        proc.communicate()
+        raise
+    proc.kill()
+    proc.communicate()
+    print("Retrying an emulated kernel clock stall before the peer started", flush=True)
+    return boot(args, tmp, host_port, linux_port, prepare=prepare)
+
+
+def boot(args, tmp, host_port, linux_port, *, prepare=None):
     manifest = json.loads((args.image/"image.json").read_text())
     # QEMU microvm expects a bzImage. The appliance also supplies a
     # decompressed kernel for the Firecracker host.
@@ -97,8 +123,14 @@ class Linux:
                 self.proc.wait(timeout=5)
         for th in self.threads:
             th.join(timeout=2)
-        self.proc.stdin.close()
-        self.proc.stdout.close()
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            # The emulator has been reaped. A final datagram still buffered
+            # by the writer has no receiver. Live requests must still fail.
+            pass
+        finally:
+            self.proc.stdout.close()
 
     def send(self, tag, payload=b""):
         check(len(payload)<MAX,"Oversized test frame")
@@ -131,6 +163,8 @@ class Linux:
                     data, source = self.channel.recvfrom(65536)
                 except socket.timeout:
                     continue
+                if self.done.is_set():
+                    return
                 if source != self.host:
                     continue
                 if self.partitioned.is_set():
@@ -165,8 +199,21 @@ def confirm(node, project=None):
     return s
 
 
+def goal_progress(state, phase=None):
+    view = state["view"]
+    objective, = view["objectives"]
+    check(view.get("goals") == {objective: {"persistent": True}}, "Lost or changed the signed goal")
+    status = state["goal_status"][objective]
+    if phase is not None:
+        check(status["phase"] == phase and status["tasks"] == 1
+              and status["completed"] == int(phase == "Completed"),
+              f"Unexpected objective progress {status}")
+    return status
+
+
 def shared_code(linux, project):
     state = confirm(linux, project)
+    goal_progress(state)
     check(state["shared_sources"] and not state["enrolled"] and not state["bindings"]
           and not state["jobs"] and len(state["projects"]) == 1, "Unexpected contributor access")
     result = linux.rpc("symbols", project=project, spec=state["spec_hash"], query="can_board")
@@ -244,6 +291,8 @@ def observe_work(host, linux, project, deadline, while_active):
         linux.partitioned.clear()
 
     remote = until(linux, "catch-up", lambda s: candidate in approved(s) and s["shared_sources"])
+    check(goal_progress(state, "Awaiting integration") == goal_progress(remote, "Awaiting integration"),
+          "Native and Linux peers reported different proposal status")
     audit = []
     for node, view in [(host, state["view"]), (linux, remote["view"])]:
         change = view["candidates"][candidate]
@@ -265,7 +314,10 @@ def observe_work(host, linux, project, deadline, while_active):
                    and s["view"]["spec"]["repos"][0]["revision"] == revision
                    and decision_receipt(s, candidate))
     decisions = decision_receipt(remote, candidate)
-    check(decisions == decision_receipt(confirm(host, project), candidate),
+    accepted = confirm(host, project)
+    check(goal_progress(accepted, "Completed") == goal_progress(remote, "Completed"),
+          "Native and Linux peers disagreed on completion")
+    check(decisions == decision_receipt(accepted, candidate),
           "Different decision records on the native and Linux peers")
     updated = shared_code(linux, project)
     check(revision != base and updated != original and "doors_open" in updated
@@ -277,7 +329,7 @@ def observe_work(host, linux, project, deadline, while_active):
     change = remote["view"]["candidates"][candidate]
     check(audit[0][0] == validation_digest(linux, project, candidate, change, report_version=2),
           "Evidence changed after adoption")
-    print(json.dumps(dict(workflow="passed", revision=revision, proof=audit[0][0], decision_sha256=decisions,
+    print(json.dumps(dict(workflow="passed", goal="completed", revision=revision, proof=audit[0][0], decision_sha256=decisions,
                           seconds=round(time.monotonic()-started), linux_executions=0)), flush=True)
     return candidate
 
@@ -311,6 +363,7 @@ def exercise(host, linux, rounds, skew, workflow, deadline, while_active=False):
             if (a["decision_count"] == b["decision_count"] == count and
                 a["decision_digest"] == b["decision_digest"] and
                 a["view"]["snapshot"] and a["view"]["snapshot"] == b["view"]["snapshot"] and
+                a["view"]["goals"] == b["view"].get("goals") and a["goal_status"] == b["goal_status"] and
                 a["artifact_bytes"] == b["artifact_bytes"] and b["artifact_bytes"] > 0):
                 return b
             if time.monotonic()>end:

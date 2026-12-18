@@ -25,6 +25,21 @@
     (usingSuggestion&&(expected!==ws.data?.spec_hash||ws.project!==project||suggestion!==ws.data?.suggested_objective)));
   const o=followUp?undefined:view?.objectives[id];
   const revision=o?.revision;
+  const canSetGoal=untrack(()=>!!(view?.spec.repos.length && ws.manage && ws.data?.goal_status && (kind==='objective'||kind==='steer')));
+  const originalGoal=kind==='steer'?view?.goals?.[id]:undefined;
+  const goalChecks=view?.spec.checks.filter(c=>!c.visual && c.expected_stdout==null)??[];
+  let persistent=$state(originalGoal?.persistent??kind==='objective');
+  let goalCheck=$state(originalGoal?.target?.check??'');
+  let goalComparison=$state(originalGoal?.target?.comparison??'at_most');
+  let threshold=$state(originalGoal?.target?.value??'');
+  let recipe=$derived(goalChecks.find(c=>c.name===goalCheck));
+  let goalChanged=$derived(canSetGoal&&(ws.project!==project||expected!==ws.data?.spec_hash));
+  let invalidGoal=$derived(goalChanged||!!(canSetGoal && goalCheck&&(!recipe||!/^-?\d{1,18}(?:\.\d{1,9})?$/.test(threshold.trim()))));
+  function goal(){
+    if(!canSetGoal)return undefined;
+    if(invalidGoal)throw Error('Review the current check and its numeric target.');
+    return {expected,persistent,target:goalCheck?{check:goalCheck,comparison:goalComparison,value:threshold.trim()}:null};
+  }
   let changed=$derived((kind==='steer'||kind==='plan') && (revision!==ws.view?.objectives[id]?.revision || (kind==='plan'&&ws.view?.objectives[id]?.planned)));
   const editing=kind==='edit';
   let mode=$state<'documents'|'spec'|'repository'|'example'>(editing?'spec':id==='example'?'example':'documents');
@@ -190,10 +205,10 @@
         const another=!followUp&&e.submitter?.getAttribute('name')==='another';
         // Only a confirmed write gets a fresh form. Reopening also resets
         // critical priority and any suggested text for the next request.
-        await ws.act('objective',{project,title:title.trim(),priority,from_baseline},
+        await ws.act('objective',{project,title:title.trim(),priority,from_baseline,goal:goal()},
           'Objective submitted',another?()=>ws.open('objective'):undefined);
       }else if(kind==='steer'){
-        await ws.act('steer',{project,objective:id,revision,title:title.trim()},'Saved the new revision');
+        await ws.act('steer',{project,objective:id,revision,title:title.trim(),goal:goal()},'Saved the new revision');
       }else if(kind==='plan'){
         const plan=tasks.map(t=>({...t,title:t.title.trim(),criteria:lines(t.criteria),depends:t.depends.split(',').map(x=>x.trim()).filter(Boolean)}));
         await ws.act('plan',{project,objective:id,revision,tasks:plan},'Tasks added to the board',()=>ws.navigate('Task board'));
@@ -364,6 +379,38 @@
       </button>
     {/if}
     <label>Desired outcome<textarea readonly={ws.working} rows={usingSuggestion?12:followUp?8:5} maxlength="16384" required bind:value={title} placeholder="Describe the outcome, constraints and acceptance criteria."></textarea></label>
+    {#if canSetGoal}
+      <fieldset class="goal-setup" disabled={ws.working}>
+        <label class="check"><input type="checkbox" bind:checked={persistent}/>Continue from saved drafts</label>
+        <small>An agent can leave new edits and a next step for another attempt. Each task has three attempts per round, including continuations. Provider limits and budgets still apply.</small>
+        {#if goalChecks.length||originalGoal?.target}
+          <label>Measure the combined result
+            <select bind:value={goalCheck}>
+              <option value="">Use the required checks and reviews</option>
+              {#if originalGoal?.target&&!goalChecks.some(c=>c.name===originalGoal?.target?.check)}
+                <option disabled value={originalGoal.target.check}>{originalGoal.target.check} · unavailable</option>
+              {/if}
+              {#each goalChecks as c}<option value={c.name}>{c.name} · {c.repo}</option>{/each}
+            </select>
+          </label>
+          {#if recipe}
+            <div class="goal-fields">
+              <label>Comparison<select bind:value={goalComparison}><option value="at_most">At most</option><option value="at_least">At least</option></select></label>
+              <label>Target value<input required inputmode="decimal" placeholder="120" maxlength="32" bind:value={threshold}/></label>
+            </div>
+            <code>{recipe.argv.join(' ')}</code>
+            <small>Choose a trusted check that prints just one number. The final change must meet this target in validation and independent reruns. Other required checks still run.</small>
+            {#if invalidGoal&&threshold.trim()&&!goalChanged}<small class="amber">Use a decimal with up to 18 whole digits and 9 fractional digits.</small>{/if}
+          {:else if goalCheck}
+            <small class="amber">Choose an available check or remove the numeric target.</small>
+          {/if}
+        {/if}
+        {#if originalGoal?.target&&ws.data?.goal_status?.[id]?.problem}
+          <small class="amber">The previous result is out of date. Review the current command and target before starting a new revision.</small>
+        {/if}
+        {#if goalChanged}<small role="alert" class="amber">Project inputs changed. Reopen this form to see current checks.</small>{/if}
+      </fieldset>
+    {/if}
     {#if kind==='objective'}
       <label>Priority<select disabled={ws.working} bind:value={priority}>
         {#if ws.manage}<option value="critical">Critical defect</option><option value="directed">Human directed</option><option value="dependency">Blocking dependency</option>{/if}
@@ -404,12 +451,16 @@
   <div class="modal-actions" class:pinned={kind==='create'&&mode==='spec'}>
     <button type="button" onclick={()=>ws.close()} disabled={ws.working}>Cancel</button>
     {#if kind==='objective'&&!followUp}
-      <button type="submit" name="another" disabled={ws.working||outdated||!title.trim()}><Plus size={15}/>Submit and add another</button>
+      <button type="submit" name="another" disabled={ws.working||outdated||invalidGoal||!title.trim()}><Plus size={15}/>Submit and add another</button>
     {/if}
-    <button class="primary" type="submit" disabled={ws.working||changed||outdated||outdatedAccess||(connecting&&!access)||(mode==='spec'&&!!template&&showJSON)}>{kind==='create'?(connecting?'Connect project':mode==='example'?'Create example':mode==='repository'&&!checkout?'Inspect checkout':'Create project'):editing?'Save spec':kind==='plan'?'Add to board':kind==='objective'?'Submit objective':kind==='steer'?'Save revision':'Record decision'}<ArrowRight size={15}/></button>
+    <button class="primary" type="submit" disabled={ws.working||changed||outdated||invalidGoal||outdatedAccess||(connecting&&!access)||(mode==='spec'&&!!template&&showJSON)}>{kind==='create'?(connecting?'Connect project':mode==='example'?'Create example':mode==='repository'&&!checkout?'Inspect checkout':'Create project'):editing?'Save spec':kind==='plan'?'Add to board':kind==='objective'?'Submit objective':kind==='steer'?'Save revision':'Record decision'}<ArrowRight size={15}/></button>
   </div>
 </form>
 <style>
+  .goal-setup {display:grid;gap:10px;margin:0;min-width:0;padding:14px;border:1px solid var(--border);border-radius:12px}
+  .goal-setup code {white-space:pre-wrap;overflow-wrap:anywhere}
+  .goal-setup small {line-height:1.45}
+  .goal-fields {display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr))}
   .destination {color:var(--muted);font-size:13px;overflow-wrap:anywhere}
   .destination strong {color:var(--text)}
   .modal-actions {flex-wrap:wrap}

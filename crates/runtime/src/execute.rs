@@ -1,5 +1,6 @@
 mod feedback;
 mod rebase;
+mod recovery;
 mod review_checkpoint;
 mod turns;
 use super::*;
@@ -31,6 +32,7 @@ async fn named_files<'a>(
     tree: &'a Tree,
     session: &mut Session,
     staged: &DraftEdits,
+    revisit: bool,
     title: &str,
     max: u32,
     count: usize,
@@ -57,16 +59,24 @@ async fn named_files<'a>(
     let mut targets = vec![];
     for f in files {
         let name = f.destination();
-        if staged.contains(&name) {
-            continue;
-        }
-        let bytes = session.read(&name, MAX_NAMED_SOURCE).await?;
-        ensure!(
-            conflux_project::blob_hash(&bytes) == f.oid,
-            "unexpected content in isolated input"
-        );
-        let Ok(body) = String::from_utf8(bytes) else {
-            return Ok(None);
+        let body = if let Some(text) = staged.staged_text(&name) {
+            if !revisit {
+                continue;
+            }
+            if text.len() > MAX_NAMED_SOURCE {
+                return Ok(None);
+            }
+            text.to_owned()
+        } else {
+            let bytes = session.read(&name, MAX_NAMED_SOURCE).await?;
+            ensure!(
+                conflux_project::blob_hash(&bytes) == f.oid,
+                "unexpected content in isolated input"
+            );
+            let Ok(body) = String::from_utf8(bytes) else {
+                return Ok(None);
+            };
+            body
         };
         let Some(window) = EditWindow::select(&name, title, body, limit) else {
             return Ok(None);
@@ -487,6 +497,9 @@ impl Runtime {
         let max = self.settings().max_tokens.min(3072);
         let mut data = self.context(job, v, &o.title, &tree, max).await?;
         data["objective"] = json!(o.title);
+        if let Some(target) = v.goals.get(objective).and_then(|g| g.target.as_ref()) {
+            data["combined_result"] = json!(target.description());
+        }
         let pattern = matching_pattern(&o.title, &v.spec);
         if let Some(pattern) = pattern {
             data["project_guidance"] = json!(pattern.reason);
@@ -655,6 +668,10 @@ impl Runtime {
         score: u32,
     ) -> Result<()> {
         let task = &v.tasks[job.task_id()?];
+        ensure!(
+            v.attempts_used(task) < ROUND_LIMIT,
+            "this task needs guidance before another attempt"
+        );
         let agent = job.worker()?.to_owned();
         let claim = || Action::Claim {
             basis: Some(task.basis(&v.spec)),
@@ -684,6 +701,30 @@ impl Runtime {
             return Ok(());
         }
         self.permitted(job, &current)?;
+        // A newer peer checkpoint may have arrived during arbitration.
+        let task = &current.tasks[&task.id];
+        if current.attempts_used(task) >= ROUND_LIMIT
+            || current.state(task, now()) != State::Claimed
+        {
+            self.checkpoint(
+                &v.project,
+                attempt,
+                "Another peer advanced this task.",
+                None,
+                true,
+            )?;
+            return Ok(());
+        }
+        if !workflow::Inputs::local(&self.db, &current)?.task(&current, task) {
+            self.checkpoint(
+                &v.project,
+                attempt,
+                "Waiting for the signed work to synchronize.",
+                None,
+                true,
+            )?;
+            return Ok(());
+        }
         self.event(
             &v.project,
             Action::Start {
@@ -697,7 +738,7 @@ impl Runtime {
             None,
             false,
         )?;
-        let execution = self.attempt(job, v, task, attempt);
+        let execution = self.attempt(job, &current, task, attempt);
         tokio::pin!(execution);
         loop {
             tokio::select! {
@@ -719,6 +760,9 @@ impl Runtime {
         let mut data = self.context(job, v, &t.work.title, &tree, max).await?;
         data["task"] = json!(t.work);
         data["objective"] = json!(v.objectives[&t.objective].title);
+        if let Some(target) = v.final_target(t) {
+            data["required_result"] = json!(target.description());
+        }
         if v.spec.repos.is_empty() {
             prepare_document(v, t, &mut data);
         }
@@ -740,59 +784,93 @@ impl Runtime {
         };
         let mut result = None;
         let mut coauthors = BTreeSet::new();
-        let mut staged = DraftEdits::new(&tree, &t.id, t.round);
+        let mut staged = if v.persistent(t) {
+            DraftEdits::pinned(&tree, &t.id, t.round)
+        } else {
+            DraftEdits::new(&tree, &t.id, t.round)
+        };
         let mut checkpoint = None;
         let mut prepared = false;
-        // Revalidate every persisted byte against the new attempt's pinned tree.
-        // A final candidate can be replayed, a draft needs a fresh submission.
-        let mut resumes = v
-            .attempts
-            .values()
-            .filter(|a| {
-                a.task == t.id
-                    && a.epoch == v.epoch
-                    && a.round == t.round
-                    && (a.basis.is_empty() || a.basis == job.spec)
-                    && a.artifact.is_some()
-                    && (a.suspended || a.failure.is_some())
-            })
-            .collect::<Vec<_>>();
-        resumes.sort_by_key(|a| std::cmp::Reverse((a.updated, &a.id)));
-        for old in resumes {
-            let Some(id) = old.artifact.as_ref() else {
-                continue;
-            };
-            let Ok(bytes) = self.db.get(&v.project, id) else {
-                continue;
-            };
-            if let Ok(cs) = serde_json::from_slice::<ChangeSet>(&bytes)
-                && cs.validate(&v.spec, &t.id).is_ok()
-                && cs.validate_sources(&tree).await.is_ok()
-            {
-                prepared = true;
-                result = Some(cs);
-            } else if let Ok(edits) = DraftEdits::restore(&tree, &t.id, t.round, &bytes).await {
-                staged = edits;
-                data["resumed"] = json!(
-                    "Previous edits are staged. Read the current content, finish the task and submit."
-                );
-            } else {
-                continue;
+        let mut revisit = false;
+        let resumed = match self.recover_work(v, t, &tree).await {
+            Ok(value) => value,
+            Err(problem) => {
+                job.token.cancel();
+                if workflow::Inputs::local(&self.db, v)?.task(v, t) {
+                    self.event(&v.project, Action::Question {
+                        task: t.id.clone(), round: t.round,
+                        text: "The last saved work could not be verified on the current project inputs. Inspect the checkpoint before starting a fresh round.".into(),
+                    })?;
+                }
+                return Err(problem.context("unusable work checkpoint"));
+            }
+        };
+        if let Some((old, work)) = resumed {
+            let _lease = self.db.preserve();
+            let correcting = v.correction(old).is_some();
+            let moved = !old.basis.is_empty() && old.basis != job.spec;
+            let mut skipped = 0;
+            match work {
+                recovery::Work::Prepared(cs) => {
+                    prepared = true;
+                    result = Some(cs);
+                    checkpoint = old.artifact.clone();
+                }
+                recovery::Work::Draft { edits, changed } => {
+                    skipped = changed.len();
+                    let next = v.next_step(old);
+                    if let Some(step) = next {
+                        data["next_step"] = json!(step);
+                    }
+                    revisit = v.persistent(t)
+                        && (moved || correcting || next.is_some() || v.failed_attempts(t) > 0);
+                    data["resumed"] = if moved {
+                        data["changed_inputs"] = json!(
+                            changed
+                                .iter()
+                                .take(4)
+                                .map(|p| p.chars().take(160).collect::<String>())
+                                .collect::<Vec<_>>()
+                        );
+                        json!(format!(
+                            "A teammate integrated another change. Only edits against identical files were carried forward. {skipped} conflicting edits were left out. Inspect current sources including changed_inputs and finish the task against the new revisions. All checks and reviews must run again."
+                        ))
+                    } else if correcting {
+                        json!(
+                            "The rejected source edits are staged. Inspect them and address the previous findings. All checks and reviews will run again."
+                        )
+                    } else {
+                        json!(
+                            "Previous edits are staged. Read the current content, finish the task and submit."
+                        )
+                    };
+                    checkpoint = if correcting || moved {
+                        Some(self.db.put(&v.project, &serde_json::to_vec(&edits)?)?)
+                    } else {
+                        old.artifact.clone()
+                    };
+                    staged = edits;
+                }
             }
             coauthors.insert(old.agent.clone());
-            checkpoint = Some(id.clone());
             self.event(
                 &v.project,
                 Action::Checkpoint {
                     attempt: attempt.into(),
-                    summary: "Resumed a verified checkpoint.".into(),
+                    summary: if moved {
+                        format!("Moved the draft to updated project inputs. {skipped} conflicting edits need a fresh decision.")
+                    } else if correcting {
+                        "Reopened source edits for correction.".into()
+                    } else {
+                        "Resumed a verified checkpoint.".into()
+                    },
                     artifact: checkpoint.clone(),
                     suspend: false,
                     continued_from: Some(old.id.clone()),
                 },
             )?;
-            break;
         }
+        let initial_checkpoint = checkpoint.clone();
         let mut rebased_from = None;
         if result.is_none()
             && checkpoint.is_none()
@@ -868,6 +946,7 @@ impl Runtime {
                     &tree,
                     &mut session,
                     &staged,
+                    revisit,
                     &t.work.title,
                     max,
                     usize::from(settings.max_generations),
@@ -945,6 +1024,16 @@ impl Runtime {
             let budget = text_budget(job.provider.as_ref().unwrap().binding(), max);
             data["turns_left"] = json!(settings.max_generations - turn);
             data["staged"] = staged.state();
+            let may_continue = data["turns_left"] == 1
+                && data["finish_now"] != true
+                && !staged.is_empty()
+                && checkpoint != initial_checkpoint
+                && checkpoint
+                    .as_deref()
+                    .is_some_and(|id| v.can_continue(t, attempt, id));
+            if may_continue {
+                data["can_continue"] = json!(true);
+            }
             let reply = self
                 .generate_with_images(job, &implement(&data, max), directed(t.priority), &pictures)
                 .await?;
@@ -955,8 +1044,8 @@ impl Runtime {
             let action = response.action.as_str();
             if data["finish_now"] == true || data["turns_left"] == 1 {
                 ensure!(
-                    matches!(action, "submit" | "assist"),
-                    "agent did not finish or request help on the final turn"
+                    matches!(action, "submit" | "assist") || (may_continue && action == "continue"),
+                    "agent did not finish or return an authorized handoff on the final turn"
                 );
             }
             if lookups.repeated(
@@ -974,6 +1063,33 @@ impl Runtime {
             }
             self.tool_label(job, action);
             match response.action.as_str() {
+                "continue" => {
+                    ensure!(
+                        may_continue
+                            && response.edits.is_empty()
+                            && response.path.is_empty()
+                            && response.tool.is_empty()
+                            && response.arguments.is_empty()
+                            && response.summary.len() <= 1024
+                            && substantive(&response.summary),
+                        "a continuation must reference new staged work and a specific next step"
+                    );
+                    // Release the disposable guest before another worker can
+                    // claim the draft. Returning a draft never grants approval.
+                    session.finish().await?;
+                    self.permitted(job, &self.db.view(&v.project)?)?;
+                    usage.millis = start.elapsed().as_millis() as u64;
+                    self.event(
+                        &v.project,
+                        Action::Continue {
+                            attempt: attempt.into(),
+                            artifact: checkpoint.context("a saved draft is required")?,
+                            summary: response.summary,
+                            usage,
+                        },
+                    )?;
+                    return Ok(());
+                }
                 "read" | "search" | "stage" | "replace" | "unstage" | "submit" => {
                     let action = response.action.as_str();
                     let editing = matches!(action, "stage" | "replace" | "unstage");
@@ -1078,7 +1194,13 @@ impl Runtime {
                             .map(|report| {
                                 let mut log = format!("{}\n{}", report.stderr, report.stdout);
                                 truncate(&mut log, per_check);
-                                json!({"name":report.check,"status":report.status,"output":log})
+                                let problem = report.verify(&v.spec, &digest(&preview)).and_then(|_| {
+                                    if let Some(target) = v.final_target(t).filter(|g| g.check == report.check) {
+                                        target.assess(&report.stdout)?;
+                                    }
+                                    Ok(())
+                                }).err().map(|e| e.to_string());
+                                json!({"name":report.check,"status":report.status,"output":log,"problem":problem})
                             })
                             .collect::<Vec<_>>()
                     );
@@ -1292,7 +1414,7 @@ impl Runtime {
         let _lease = self.db.preserve();
         let mut checks = vec![];
         for report in reports {
-            let passed = report.verify(&v.spec, &c.artifact).is_ok();
+            let passed = goals::verify_report(v, c, &report).is_ok();
             let proof = self.db.put(&v.project, &serde_json::to_vec(&report)?)?;
             checks.push(Finding {
                 check: report.check,
@@ -1351,6 +1473,7 @@ impl Runtime {
             !c.checks.is_empty() && c.validator.is_some(),
             "missing attestation"
         );
+        goals::verify_coverage(v, c)?;
         ensure!(
             workflow::Inputs::local(&self.db, v)?.candidate(v, c),
             "waiting for the encrypted change and its supporting evidence to synchronize"
@@ -1376,7 +1499,7 @@ impl Runtime {
                     report.check == f.check && report.reviewer.as_ref() == reviewer,
                     "wrong check identity"
                 );
-                report.verify(&v.spec, &c.artifact)?;
+                goals::verify_report(v, c, &report)?;
             }
         }
         Ok(())
@@ -1412,7 +1535,7 @@ impl Runtime {
         let can_see = v.agents[job.worker()?].visual_review();
         for mut report in results {
             report.reviewer = Some(job.worker()?.to_owned());
-            let verdict = report.verify(&v.spec, &c.artifact);
+            let verdict = goals::verify_report(v, c, &report);
             let passed = verdict.is_ok();
             if passed
                 && can_see

@@ -1,6 +1,7 @@
 //! Multi-turn editing of an immutable, already scoped project tree.
 //! Drafts have their own wire shape and can never be submitted as candidates.
 use super::*;
+mod advance;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -11,6 +12,10 @@ pub struct DraftEdits {
     task: Id,
     round: u32,
     edits: Vec<Edit>,
+    /// Version 2 stores the original content ID and mode for each edit.
+    /// A null entry means this is a creation at a previously absent path.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    originals: Map<Option<(Id, bool)>>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +63,13 @@ impl DraftEdits {
             task: task.into(),
             round,
             edits: vec![],
+            originals: Map::new(),
+        }
+    }
+    pub fn pinned(tree: &Tree, task: &str, round: u32) -> Self {
+        Self {
+            version: 2,
+            ..Self::new(tree, task, round)
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -65,6 +77,25 @@ impl DraftEdits {
     }
     pub fn contains(&self, path: &str) -> bool {
         self.edit(path).is_some()
+    }
+    /// Source text only. Rebuilding a failed candidate never carries across
+    /// generated files, executable bits, the prior summary or its verdict.
+    pub async fn for_correction(
+        tree: &Tree,
+        task: &str,
+        round: u32,
+        cs: &ChangeSet,
+    ) -> Result<Self> {
+        let source = Self::from_source(cs, &tree.spec, task, round)?;
+        cs.validate_sources(tree).await?;
+        let mut draft = Self::pinned(tree, task, round);
+        draft.stage(tree, source.edits).await?;
+        Ok(draft)
+    }
+    pub fn staged_text(&self, path: &str) -> Option<&str> {
+        self.edit(path)
+            .filter(|e| !e.remove)
+            .map(|e| e.content.as_str())
     }
     pub fn only_replaces(&self, files: &[&File]) -> bool {
         self.edits
@@ -85,7 +116,16 @@ impl DraftEdits {
             draft.task == task
                 && draft.round == round
                 && draft.spec == digest(&tree.spec)
-                && draft.version == 1,
+                && match draft.version {
+                    1 => draft.originals.is_empty(),
+                    2 =>
+                        draft.originals.len() == draft.edits.len()
+                            && draft.edits.iter().all(|e| {
+                                let path = key(e);
+                                draft.originals.get(&path) == Some(&Self::original(tree, &path))
+                            }),
+                    _ => false,
+                },
             "obsolete draft"
         );
         if !draft.edits.is_empty() {
@@ -117,6 +157,7 @@ impl DraftEdits {
             .position(|e| key(e) == path)
             .context("no edit to discard at this path")?;
         self.edits.remove(n);
+        self.originals.remove(path);
         Ok(())
     }
     fn edit(&self, path: &str) -> Option<&Edit> {
@@ -142,6 +183,10 @@ impl DraftEdits {
         for edit in edits {
             let path = key(&edit);
             ensure!(names.insert(path.clone()), "duplicate edit");
+            if updated.version == 2 {
+                let original = Self::original(tree, &path);
+                updated.originals.insert(path.clone(), original);
+            }
             if let Some(old) = updated.edits.iter_mut().find(|e| key(e) == path) {
                 *old = edit;
             } else {
@@ -152,6 +197,11 @@ impl DraftEdits {
             updated.edits.len() <= 256,
             "split this task into smaller changes"
         );
+        // The encrypted store keys drafts by their serialized bytes. Moving
+        // identical edits into a different order cannot earn another attempt.
+        updated
+            .edits
+            .sort_by(|a, b| (&a.repo, &a.path).cmp(&(&b.repo, &b.path)));
         updated
             .candidate(tree, "Staged project edits".into())?
             .validate_sources(tree)

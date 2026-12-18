@@ -25,6 +25,8 @@ mod publishing;
 pub use providers::{ProviderSetup, Source};
 mod doctor;
 mod focus;
+mod goals;
+pub use goals::{GoalInput, MeasurementInput};
 mod install;
 mod licenses;
 mod ollama;
@@ -309,7 +311,15 @@ impl Runtime {
         );
         let binding = self.assigned(&v)?.scoped(&b);
         conflux_providers::check_images(&binding, images)?;
-        let cost = exposure(&self.db, &b, urgent)?;
+        // Another model can use the last included unit between two turns.
+        // A refused reservation made no request. Save the current draft and
+        // let another eligible provider continue without charging a failure.
+        let unavailable = |_: &anyhow::Error| {
+            if b.payment.account().is_some() {
+                job.token.cancel();
+            }
+        };
+        let cost = exposure(&self.db, &b, urgent).inspect_err(unavailable)?;
         let nonce = id();
         let mut window = conflux_providers::WindowPolicy::default();
         let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -327,7 +337,8 @@ impl Runtime {
             );
             let ledger = self
                 .db
-                .reserve(account, nonce.clone(), cost.clone(), urgent)?;
+                .reserve(account, nonce.clone(), cost.clone(), urgent)
+                .inspect_err(unavailable)?;
             state.inflight.insert(nonce.clone());
             _flight = Some(ActiveCall(self, nonce.clone()));
             window = conflux_providers::WindowPolicy {

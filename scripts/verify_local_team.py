@@ -293,6 +293,37 @@ def complete_exercise(root,node,cli,project,candidate,task,original):
     print("Completed the exercise. Verified Git bundle, both revisions, repeat export and passing baseline in a fresh guest.")
 
 
+def check_measurements(node, project, objective, state, ident, result):
+    """Cross-check the three VM receipts against the bytes of the actual edit."""
+    candidate = state["view"]["candidates"][ident]
+    status = state["goal_status"][objective]
+    metric = state["view"]["goals"][objective]["target"]
+    if (metric["check"] != "destination" or metric["value"] != "32.0"
+            or metric["comparison"] != "at_most" or metric != candidate["measurement"]
+            or status["phase"] != "Awaiting integration" or status["candidate"] != ident):
+        raise RuntimeError("The final proposal lost its pinned goal or bypassed integration")
+    changes = result["changes"]
+    if len(changes) != 1 or changes[0]["path"] != "route.sh":
+        raise RuntimeError("Expected a single script edit")
+    size = len(base64.b64decode(changes[0]["data"], validate=True))
+    receipts = [*candidate["checks"], *(check for vote in candidate["reviews"].values() for check in vote["reruns"])]
+    proofs = {f["proof"] for f in receipts}
+    if (size > 32 or len(proofs) != 3 or len(receipts) != 3 or len(status["observations"]) != 3
+            or proofs != {f["proof"] for f in status["observations"]}):
+        raise RuntimeError("Missing or inconsistent goal readings")
+    expected = {v["reruns"][0]["proof"]: v["reviewer"] for v in candidate["reviews"].values()}
+    for run in status["observations"]:
+        proof = run["proof"]
+        if not run["available"] or run["reviewer"] != expected.get(proof):
+            raise RuntimeError("The goal hides a receipt or attributes it to another reviewer")
+        receipt = node.rpc("evidence", project=project, object=proof, inspect=True)
+        report, check = receipt["report"], receipt["validation"]
+        if (check["problem"] or check["historical"] or not check["goal"] or report["status"] != 0
+                or report["artifact"] != candidate["artifact"] or report["stdout"].strip() != str(size)):
+            raise RuntimeError("A guest measurement disagrees with the proposal")
+    print(f"Measured {size} bytes in all three guests against a limit of 32.0. Verified the proposed bytes.")
+
+
 def test(args,root):
     exe=stage(args,root)
     home=root/"state"
@@ -327,6 +358,9 @@ def test(args,root):
             roots["demo"]=str(repo)
         elif args.code:
             repo,files,title=code_fixture(root,spec,args.multi,args.nested)
+            if args.measured:
+                spec["checks"][0]["argv"][2] += "; wc -c < route.sh"
+                title += " Keep route.sh within 32 bytes."
             roots["demo"]=str(repo)
         if args.pilot:
             from pilot_dependencies import reviewed_pilot
@@ -401,7 +435,16 @@ def test(args,root):
             configured=node.rpc("status",project=p)
             if configured["view"]["spec"]["publish"] or not configured["validation"]:
                 raise RuntimeError("Self-project needs proposal mode with isolated checks")
-        if not args.boarding:oid=node.rpc("objective",project=p,title=title)["objective"]
+        if args.code:
+            if not args.boarding:
+                flags = ["--goal-check", "destination", "--at-most", "32.0"] if args.measured else []
+                oid = json.loads(subprocess.check_output(cli+["objective",p,title,*flags],
+                                                         cwd=root, text=True, timeout=20))["objective"]
+            policy = node.rpc("status",project=p)["view"]["goals"][oid]
+            if not policy["persistent"] or bool(policy.get("target")) != args.measured:
+                raise RuntimeError("Unexpected continuation or measurement settings")
+        else:
+            oid=node.rpc("objective",project=p,title=title)["objective"]
         if args.code and args.manual_plan:
             if args.self_test:
                 criteria=["The Rust test passes for the original source and detects errors in rounding and both expiry boundaries."]
@@ -563,6 +606,8 @@ def test(args,root):
                         if record["reviewer"]!=vote["reviewer"] or record["artifact"]!=c["artifact"] or record["status"]!=0 or proof in proofs:
                             raise RuntimeError("Unverified review evidence")
                         proofs.add(proof)
+                    if args.measured:
+                        check_measurements(node,p,oid,reply,ident,result)
                     patch=root/"proposal.patch"
                     subprocess.run(cli+["patch",p,ident,spec["repos"][0]["name"],patch],cwd=root,check=True)
                     git(repo,"apply","--check",str(patch))
@@ -612,6 +657,8 @@ def main():
     add_activity_option(parser)
     parser.add_argument("--timeout",type=int,help="Overall work deadline, including idle time")
     parser.add_argument("--code",action="store_true")
+    parser.add_argument("--measured",action="store_true",
+                        help="Verify an objective's 32-byte limit against a script edit and three guest measurements")
     projects=parser.add_mutually_exclusive_group()
     projects.add_argument("--self-test",action="store_true",help="Propose assertions against a real Conflux module in disposable Git")
     projects.add_argument("--self-project",action="store_true",help="Use the current Conflux commit from local Git and propose the entire missing test file")
@@ -631,6 +678,10 @@ def main():
         parser.error("--check-adoption requires --self-project")
     if args.timeout is None:
         args.timeout = (1200 if args.self_project else 480) + (0 if args.while_active else 600)
+    if args.measured:
+        if args.self_project or args.self_test or args.boarding or args.large or args.multi or args.nested:
+            parser.error("Choose the measured script exercise alone")
+        args.code=True
     if args.self_project:args.self_test=True
     if args.self_test and (args.multi or args.nested or args.boarding or args.large or args.outline or args.broad or args.pilot):
         parser.error("Choose the Conflux regression exercise alone")

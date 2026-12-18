@@ -192,7 +192,10 @@ impl Runtime {
         source: &BaselineSource,
     ) -> Result<()> {
         ensure!(
-            matches!(&action, Action::Objective { revision: 1, .. }),
+            matches!(
+                &action,
+                Action::Objective { revision: 1, .. } | Action::Goal { revision: 1, .. }
+            ),
             "expected a new objective"
         );
         let state = self.state.lock();

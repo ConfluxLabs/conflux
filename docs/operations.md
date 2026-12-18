@@ -46,7 +46,7 @@ For a desktop omit `--headless`. For an NVIDIA worker add `--backend cuda`. CPU 
 
 ### Upgrade an existing node
 
-Versions 0.1.1 through 0.1.9 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
+Versions 0.1.1 through 0.1.10 use encrypted database schema version 4. Opening a 0.1.0 profile upgrades its database, including when the new dashboard starts a stopped node. **Before first launch**, open 0.1.0, stop work and use **Control center → Save backup…**. Export the recovery key to a separate, secure location. Verify both files and the device ID. If an older standard node is still running when you open the new dashboard, you can also use **Back up before updating** on the upgrade screen. Verification works on a temporary copy.
 
 On the first open of an older database the daemon creates a private encrypted file named `before-v4-<id>.conflux-db` next to the database. It uses the device’s existing recovery key. The daemon checks the file and saves it before changing the schema. Leave room for one database copy. A failed copy stops migration. **Control center → Backup and recovery** shows the filename, size and date while the file remains in place. New installations and recovery checks do not create this copy. An on-device copy cannot protect against losing the device. Keep the verified off-device backup and the separate key.
 
@@ -233,7 +233,7 @@ A project is a versioned specification of allowed providers, pinned repositories
 - The preview counts existing files. A writable directory can allow new files as well. Refresh the preview after changing the selection. The daemon checks the preview against the pinned tree and project settings before saving a reviewed import. **Clear preview** returns to the ordinary import form. Importing never publishes a snapshot or turns on a provider.
 - Work against committed Git objects. Missing inputs, unsupported symlinks, submodules, missing dependency locks and unapproved generated files need explicit resolution. Dirty working-tree files stay outside the snapshot.
 - **Projects → Environment** compares the project’s architecture, exact guest tool versions and required limits with this device. **Review guest limits** opens the device-wide settings. Importing a project leaves those settings unchanged. You can choose a planning or assistance role on a computer that cannot run the checks.
-- A completed baseline with a failed check offers **Draft objective** under the check output. Review the check name and pinned revision and add a short description of the expected behavior. Only the edited objective and its priority go to the project. Do not paste private logs. A new run, a project update or permission changes can invalidate the draft. Copy any edits and reopen the current check in that case. A stopped run must be repeated before you can draft from it.
+- A completed baseline with a failed check offers **Draft objective** under the check output. Review the check name and pinned revision and add a short description of the expected behavior. The project receives the edited objective, its priority and any goal settings. Do not paste private logs. A new run, a project update or permission changes can invalidate the draft. Copy any edits and reopen the current check in that case. A stopped run must be repeated before you can draft from it.
 - Start with **Environment** to grant a VM and source access. During validation the dashboard shows the current check number and total, including when a long test is still running. The **Run baseline checks** action executes all required checks against the selected commits in a disposable VM. Check logs for failed imports, unsupported commands or absent files. No local model is needed.
 - Each guest command can retain up to 192 KiB each for standard output and standard error. An oversized stream preserves the beginning and the end for diagnosis. A failed read or truncation blocks acceptance even if the process exited successfully. Use a quieter test reporter that preserves failures if a suite exceeds the limit.
 - **Local baseline** saves one diagnostic transcript per project in the encrypted profile. Each completed check keeps up to 4 KiB of diagnostic text. When the combined output exceeds that limit, Conflux keeps the end of both standard output and standard error and marks omitted text. A short stream leaves more room for the other one. These previews have no effect on comparisons against required output. The VM file meter includes setup transfers, source reads, offline packages and captures charged to that session. The source counter covers project inputs only. Repeated reads can exceed the snapshot size. The meter updates between steps. A sudden loss of power can leave it behind actual usage.
@@ -286,6 +286,36 @@ You can submit more work while earlier tasks run. To change the direction of an 
 Use **Organization → Project focus** to [balance projects and work queues](focus.md). By default eligible critical work goes first. Dynamic focus weighs waiting requests against active agents across projects, then within each project’s queues. Set a fixed project split with **Weighted** or reserve a computer for one project with **Full focus**. These preferences apply to new starts on this device. Changing focus leaves running work alone.
 
 A paused project or one missing an independent reviewer can wait while another project moves forward. A new objective grants no permissions and does not enable contributions. If nothing is running, check **Resources** for the idle timer, machine limits and remaining allowances. Then check the selected project's input access, eligible roles and review requirements.
+
+### Continue work across sessions
+
+On a repository project, choose **New objective** and leave **Continue from saved drafts** selected. Conflux keeps the work in the project's encrypted history. The next agent can use a different authorized provider or computer. It receives the current project inputs, task criteria, relevant decisions, saved edits and remaining work. Credentials and provider conversations stay on the contributing node.
+
+A general editing agent with new, validated source edits can use its last turn to save a specific next step. The daemon closes the VM, releases the worker slot and offers the task to eligible agents. A returning contributor receives a 4% score increase for a local or included route. Capacity, project focus, account limits and idle rules still apply. Each new call needs its own reservation under the provider's rules.
+
+- **Ready to resume** means this computer has an eligible bid and the saved inputs. Open the task to see the next step. If the encrypted data is still arriving, the node waits.
+- **Ready to correct** means the proposed change failed a check or review. The next agent can edit the prior source proposal with the recorded diagnosis. Generated outputs, validation and reviews must be reproduced. Contributors stay ineligible to approve their work.
+- Each task round allows three work attempts. A voluntary continuation, failed attempt or rejected proposal uses one. A pause for activity or a refused allowance reservation preserves saved work without consuming a retry. Repeating an unchanged draft cannot earn a continuation. After the limit, an answer from a maintainer opens a new round. Other eligible work can continue.
+- When a teammate publishes first, a routine draft without project tools can follow a continuous chain of signed integrations. Only edits against the same file content and executable mode carry over. A file created by another change also counts as a conflict. The agent must revisit conflicts on the current inputs. A changed project grant, task revision or policy blocks transfer of the old draft.
+
+Turn off **Continue from saved drafts** or add `--no-continuation` to the objective command to disable voluntary handoffs and automatic reuse of rejected source edits. Recovery from interruptions and the usual correction queue still apply. A numeric requirement works with either setting. Document projects use their normal drafting and review process.
+
+### Give an objective a measurable goal
+
+Use a trusted, required check that prints one decimal number to standard output, such as search latency in milliseconds. Run a baseline first. Protect the benchmark and its input data with **Read-only exceptions** or exclude them from writable paths. A measurement is only as meaningful as its method and test coverage.
+
+In **New objective → Measure the combined result**, choose the check, inspect its command, select **At most** or **At least**, and enter a threshold in the check's units. The CLI accepts the same choices. For a project with a check named `search-p95-ms`, run
+
+```sh
+confluxd objective "$PROJECT" "Keep search results identical and reduce lookup time" \
+  --goal-check search-p95-ms --at-most 120
+```
+
+For a higher-is-better metric use `--at-least`. Both comparisons include equality. Use up to 18 whole digits and nine fractional digits with an optional minus sign. The daemon compares decimals exactly. Put diagnostics on standard error. Labels, multiple readings, exponent notation, truncated output, failed commands and non-finite values block a pass. Checks with fixed expected output or visual capture have their own acceptance rules and cannot provide this measurement.
+
+Each task still needs all normal checks and approvals. Earlier tasks can land independently. The numeric bound applies to the last change on top of the accepted inputs for this objective revision. In proposal mode, record each verified commit for the next task to use. A successful process exit with a missed target sends the actual reading to the correction queue. Every independent rerun must also meet the target. Open **Organization** or filter the **Task board** by objective. Select **Validation** or a reviewer’s name to inspect each recorded run.
+
+Use **Revise** to change the goal. To enable continuation on an older objective, filter the **Task board** by objective and choose **Revise objective**. Saving starts a new revision and supersedes work in progress. If its command changes, a sibling task is cancelled or a project edit breaks the chain of accepted inputs, review the new settings before continuing. Accepted repository changes stay in place. A goal adds no publication permission, provider capacity or spending authority.
 
 ### Check the result of a command
 

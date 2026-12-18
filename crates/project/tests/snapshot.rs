@@ -892,3 +892,114 @@ fn connected_scopes_are_local_and_bound_to_reviewable_changes() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pinned_edits_survive_only_unchanged_file_contents_and_modes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q", "-b", "main"])?;
+    fs::create_dir(root.join("src"))?;
+    for file in ["same", "changed", "removed", "mode"] {
+        fs::write(root.join("src").join(file), "before")?;
+    }
+    git(root, &["add", "src"])?;
+    git(root, &["commit", "-qm", "base"])?;
+    let mut spec = ProjectSpec::observe("Sources", "Check progress across revisions.");
+    spec.repos.push(Repository {
+        name: "demo".into(),
+        remote: "fixture/demo".into(),
+        branch: "main".into(),
+        revision: git(root, &["rev-parse", "HEAD"])?,
+        inputs: vec!["src".into()],
+        writable: vec!["src".into()],
+        excluded: vec![],
+        generated: vec![],
+    });
+    let roots = Map::from([("demo".into(), root.to_path_buf())]);
+    let tree = Tree::open(&spec, &roots, 1 << 20).await?;
+    let mut edits = vec![];
+    for file in ["same", "changed", "removed", "mode", "added", "new"] {
+        let remove = file == "removed";
+        edits.push(Edit {
+            repo: "demo".into(),
+            path: format!("src/{file}"),
+            remove,
+            content: if remove {
+                String::new()
+            } else {
+                "proposed".into()
+            },
+        });
+    }
+    let mut draft = DraftEdits::pinned(&tree, "task", 0);
+    draft.stage(&tree, edits.clone()).await?;
+    let bytes = serde_json::to_vec(&draft)?;
+    edits.reverse();
+    let mut second = DraftEdits::pinned(&tree, "task", 0);
+    second.stage(&tree, edits).await?;
+    assert_eq!(bytes, serde_json::to_vec(&second)?);
+    let mut bad: serde_json::Value = serde_json::from_slice(&bytes)?;
+    bad["originals"]["demo/src/same"] = serde_json::Value::Null;
+    assert!(
+        DraftEdits::restore(&tree, "task", 0, &serde_json::to_vec(&bad)?)
+            .await
+            .is_err()
+    );
+    let old = DraftEdits::restore(&tree, "task", 0, &bytes).await?;
+    let change = old.candidate(
+        &tree,
+        "Update the schedule and remove an unused source.".into(),
+    )?;
+    fs::write(root.join("src/changed"), "a new value")?;
+    fs::write(root.join("src/added"), "someone else's new file")?;
+    fs::write(root.join("src/removed"), "another editor saved this")?;
+    git(root, &["add", "src"])?;
+    git(root, &["update-index", "--chmod=+x", "src/mode"])?;
+    git(root, &["commit", "-qm", "parallel changes"])?;
+    let mut next = spec.clone();
+    next.repos[0].revision = git(root, &["rev-parse", "HEAD"])?;
+    let next_tree = Tree::open(&next, &roots, 1 << 20).await?;
+    assert!(
+        DraftEdits::restore(&next_tree, "task", 0, &bytes)
+            .await
+            .is_err()
+    );
+    assert!(
+        old.clone()
+            .advance(&next_tree, &spec, "task", 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        old.clone()
+            .advance(&next_tree, &spec, "other", 0)
+            .await
+            .is_err()
+    );
+    let mut policy = spec.clone();
+    policy.vision = "New instructions".into();
+    assert!(
+        old.clone()
+            .advance(&next_tree, &policy, "task", 0)
+            .await
+            .is_err()
+    );
+    for candidate in [old, DraftEdits::from_source(&change, &spec, "task", 0)?] {
+        let (mut carried, conflicts) = candidate.advance(&next_tree, &spec, "task", 0).await?;
+        assert_eq!(
+            conflicts,
+            [
+                "demo/src/added",
+                "demo/src/changed",
+                "demo/src/mode",
+                "demo/src/removed"
+            ]
+        );
+        assert_eq!(carried.staged_text("demo/src/same"), Some("proposed"));
+        assert_eq!(carried.staged_text("demo/src/new"), Some("proposed"));
+        assert_eq!(carried.state().as_array().unwrap().len(), 2);
+        carried.unstage("demo/src/new")?;
+        DraftEdits::restore(&next_tree, "task", 0, &serde_json::to_vec(&carried)?).await?;
+    }
+    Ok(())
+}

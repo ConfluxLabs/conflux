@@ -117,20 +117,29 @@ try{
   let needsUpdate=checkRestart, canDispatch=checkRestart, restartCount=0;
   const moveProbe=process.env.CONFLUX_TEST_RELOCATION==='1';
   let needsMove=moveProbe, transferProbe=null, partialProbe=null, failedProbe=null;
-  let validationProbe=null, idleProbe;
+  let validationProbe=null, goalProbe=null, idleProbe;
   const movement={id:'pinned-move',from:'/offline/Conflux.app',to:'/offline/Current/Conflux.app',models:['qwen3-0.6b-q8']};
   const providers=process.env.CONFLUX_TEST_PROVIDERS==='1'?providerFixture(rpc):null;
   let releaseChecks=0;
   await page.exposeFunction('bridge',async request=>{
     if(providers)return providers.respond(request);
+    // A display-only fixture checks independent goal links without VM access.
+    if(goalProbe && request.op==='evidence' && request.project===goalProbe.project){
+      assert(request.inspect);
+      const run=goalProbe.runs.find(row=>row.proof===request.object);
+      assert(run?.available);
+      return {report:{check:run.check,status:0,stdout:run.passed?'119':'150',stderr:''},
+        validation:{goal:'boarding must print one number, at most 120.50',
+          problem:run.passed?null:'Measured 150, above the target.'}};
+    }
     // Simulate GitHub for this offline UI test. Never forward a network request.
     if(request.op==='check_release'){
       assert.deepEqual(request,{op:'check_release'});
       releaseChecks++;
       if(releaseChecks===2)throw Error('Temporary release check failure');
       const available=releaseChecks>2;
-      return {state:available?'available':'unpublished',installed:'0.1.9',latest:available?'0.1.10':null,
-        page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.10':'')};
+      return {state:available?'available':'unpublished',installed:'0.1.10',latest:available?'0.1.11':null,
+        page:'https://github.com/ConfluxLabs/conflux/releases'+(available?'/tag/v0.1.11':'')};
     }
     if(request.op==='relocate' && moveProbe){
       assert(needsMove&&!needsUpdate&&!canDispatch);
@@ -144,6 +153,10 @@ try{
       assert(!(await rpc({op:'status'})).projects.some(p=>p.name==='timetable'));
     }
     const reply=await rpc(request);
+    if(goalProbe && request.op==='status' && reply.view?.project===goalProbe.project){
+      // Compact status omits the full review ballots and pending proof list.
+      reply.goal_status[goalProbe.key].observations=goalProbe.runs;
+    }
     if(request.op==='status'&&idleProbe!==undefined){
       // UI-only activity samples. Leave the real contribution grant untouched.
       reply.health.idle_secs=idleProbe;
@@ -219,7 +232,7 @@ try{
       }
     }
     if(needsUpdate&&request.op==='status'){
-      reply.upgrade={installed:'0.1.9',running:'0.1.0',older:true};
+      reply.upgrade={installed:'0.1.10',running:'0.1.0',older:true};
       reply.contribution.enabled=canDispatch;
     }
     if(request.op==='stop_local')canDispatch=false;
@@ -312,6 +325,7 @@ try{
   }
   await page.waitForFunction(()=>document.querySelectorAll('canvas').length===3&&[...document.querySelectorAll('canvas')].every(c=>c.getContext('2d').getImageData(12,12,1,1).data[3]===255));
   if(providers)await providers.check({page,dialog,button,click,save,heading,navigate,capture,fit});
+  else if(process.env.CONFLUX_TEST_GOALS==='1')await persistentGoals();
   else if(process.env.CONFLUX_TEST_CONNECT==='1')await connectProjects();
   else if(process.env.CONFLUX_TEST_FOCUS==='1')await projectFocus();
   else if(ollama)await ollamaImport();
@@ -320,6 +334,117 @@ try{
   else if(live)await liveSample();
   else await dashboard(device);
   assert.deepEqual(errors,[]);
+  async function persistentGoals(){
+    await click('Create project');
+    await dialog().getByText('Try the coding example',{exact:true}).click();
+    await save('Create example');
+    await page.getByText('Boarding rule exercise',{exact:true}).waitFor();
+    const project=(await rpc({op:'status'})).projects.find(p=>p.name==='Valley Express').id;
+    const read=()=>rpc({op:'status',project});
+    const initial=await read();
+    assert(!initial.contribution.enabled && initial.bindings.length===0);
+    const title='Reduce the size of the timetable and preserve the destination.';
+    await navigate('Organization');
+    await click('New objective');
+    const persistent=dialog().getByLabel('Continue from saved drafts');
+    assert(await persistent.isChecked());
+    const select=dialog().getByLabel('Measure the combined result');
+    await field('Desired outcome',title);
+    await select.selectOption('boarding');
+    const threshold=dialog().getByLabel('Target value');
+    const comparison=dialog().getByLabel('Comparison');
+    const submit=button('Submit objective');
+    assert(await submit.isDisabled());
+    for(const invalid of ['1e5','120 ms','1.1234567890']){
+      await threshold.fill(invalid);
+      assert(await submit.isDisabled() && await button('Submit and add another').isDisabled());
+    }
+    await threshold.fill('120.50');
+    assert(await submit.isEnabled());
+    await page.setViewportSize({width:1040,height:710});
+    await fit();
+    assert(await dialog().evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+    await capture('goal-form');
+    await click('Submit and add another');
+    await page.waitForFunction(()=>document.querySelector('dialog textarea')?.value==='');
+    assert(await persistent.isChecked());
+    assert.equal(await select.inputValue(),'');
+    await field('Desired outcome','Update the information shown at every stop.');
+    await persistent.uncheck();
+    await save('Submit objective');
+    const created=await read();
+    const record=Object.values(created.view.objectives).find(o=>o.title===title);
+    assert(record);
+    const key=record.id;
+    const sample=Object.keys(initial.view.objectives)[0];
+    assert.deepEqual(initial.view.goals[sample],{persistent:true});
+    assert.deepEqual(Object.keys(created.view.goals).sort(),[sample,key].sort());
+    const first=created.view.goals[key];
+    assert(first.persistent && first.target.recipe.length===64);
+    assert.equal(first.target.value,'120.50');
+    assert.equal(first.target.comparison,'at_most');
+    const line=page.locator('article.objective').filter({hasText:title});
+    await line.getByText('boarding ≤ 120.50').waitFor();
+    await line.getByRole('button',{name:'Define tasks'}).click();
+    await field('Task title','Shorten the timetable.');
+    await field('Acceptance criteria','Keep the station and the route endpoints.');
+    await save('Add to board');
+    await heading('Task board');
+    await page.getByLabel('Filter by objective').selectOption(key);
+    await page.getByText('boarding ≤ 120.50').first().waitFor();
+    await page.locator('button.task-card').filter({hasText:'Shorten the timetable.'}).click();
+    await dialog().getByText(/On the final combined change only/).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog().waitFor({state:'hidden'});
+    await capture('goal-board');
+    goalProbe={project,key,runs:[
+      {check:'boarding',proof:'1'.repeat(64),passed:true,available:true,reviewer:null},
+      {check:'boarding',proof:'2'.repeat(64),passed:false,available:true,reviewer:'a'.repeat(64)},
+      {check:'boarding',proof:'3'.repeat(64),passed:true,available:false,reviewer:'b'.repeat(64)}
+    ]};
+    await page.getByText('3 recorded runs').waitFor();
+    const runs=page.locator('.goal-line .runs');
+    assert(await runs.getByRole('button',{name:/bbbbbbbb.*Waiting for evidence/}).isDisabled());
+    for(const [buttonName,reading] of [[/aaaaaaaa.*Failed/,'150'],['Validation','119']]){
+      await runs.getByRole('button',{name:buttonName}).click();
+      await dialog().getByText('boarding must print one number, at most 120.50').waitFor();
+      await dialog().getByText(reading,{exact:true}).waitFor();
+      await dialog().getByText(reading==='150'?'Failed · exit 0':'Passed · exit 0').waitFor();
+      await page.keyboard.press('Escape');
+      await dialog().waitFor({state:'hidden'});
+    }
+    goalProbe=null;
+    await runs.waitFor({state:'detached'});
+    await click('Revise goal');
+    assert.equal(await threshold.inputValue(),'120.50');
+    await comparison.selectOption('at_least');
+    await threshold.fill('-0.25');
+    await save('Save revision');
+    const revised=await read();
+    assert.equal(revised.view.objectives[key].revision,2);
+    assert.equal(revised.view.goals[key].target.comparison,'at_least');
+    assert.equal(revised.view.goals[key].target.value,'-0.25');
+    assert(Object.values(revised.states).includes('superseded'));
+    await navigate('Organization');
+    await line.getByText('boarding ≥ -0.25').waitFor();
+    await line.getByRole('button',{name:'Revise'}).click();
+    await select.selectOption('');
+    await persistent.uncheck();
+    await save('Save revision');
+    const removed=await read();
+    assert(!removed.view.goals?.[key] && !removed.goal_status[key]);
+    assert(!removed.contribution.enabled && removed.jobs.length===0);
+    await navigate('Task board');
+    await page.getByLabel('Filter by objective').selectOption(key);
+    await click('Revise objective');
+    assert(!await persistent.isChecked());
+    await persistent.check();
+    await save('Save revision');
+    const restored=await read();
+    assert.equal(restored.view.objectives[key].revision,4);
+    assert.deepEqual(restored.view.goals[key],{persistent:true});
+    console.log('PASS persistent objectives, task board, signed numeric thresholds, clean opt-out and revisions');
+  }
   async function connectProjects(){
     const makeRepo=async(name,paths)=>{
       const dir=join(root,name);
@@ -744,8 +869,8 @@ try{
   await dialog().getByText(/Temporary release check failure/).waitFor();
   assert.equal(await dialog().getByTitle('Copy release link').count(),0);
   await click('Check for releases');
-  await dialog().getByText('Version 0.1.10 is available.').waitFor();
-  assert.equal((await dialog().getByTitle('Copy release link').textContent()).trim(),'https://github.com/ConfluxLabs/conflux/releases/tag/v0.1.10');
+  await dialog().getByText('Version 0.1.11 is available.').waitFor();
+  assert.equal((await dialog().getByTitle('Copy release link').textContent()).trim(),'https://github.com/ConfluxLabs/conflux/releases/tag/v0.1.11');
   assert.equal(releaseChecks,3);
   assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await capture('release-check');

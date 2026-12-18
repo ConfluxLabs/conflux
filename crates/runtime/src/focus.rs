@@ -2,7 +2,7 @@
 //! credential or other node's preferences change when focus changes.
 use super::*;
 use conflux_scheduler::{
-    DispatchRank, failures,
+    DispatchRank,
     focus::{Demand, History, Mix, Mode, Policy, Turn},
 };
 use std::collections::BTreeSet;
@@ -321,7 +321,7 @@ impl Preview {
         for t in view.tasks.values().filter(|t| !busy.contains(&t.id)) {
             let ready = match view.state(t, at) {
                 State::Ready | State::Reopened | State::Suspended | State::Rejected => {
-                    failures(view, t) < 3
+                    view.attempts_used(t) < ROUND_LIMIT
                 }
                 State::Review | State::Validation | State::Integration => true,
                 _ => false,

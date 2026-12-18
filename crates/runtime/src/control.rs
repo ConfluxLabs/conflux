@@ -38,6 +38,14 @@ pub(super) fn inspect_receipt(view: &View, object: &str, bytes: &[u8]) -> Result
     let problem = report
         .verify(&spec, &candidate.artifact)
         .and_then(|_| {
+            if let Some(target) = candidate
+                .measurement
+                .as_ref()
+                .filter(|t| t.check == report.check)
+            {
+                target.check_recipe(&spec)?;
+                target.assess(&report.stdout)?;
+            }
             ensure!(finding.passed, "The validator recorded a failed check");
             Ok(())
         })
@@ -46,6 +54,8 @@ pub(super) fn inspect_receipt(view: &View, object: &str, bytes: &[u8]) -> Result
     let check = spec.checks.iter().find(|c| c.name == finding.check);
     Ok(json!({
         "problem": problem,
+        "goal": candidate.measurement.as_ref()
+            .filter(|t| t.check == report.check).map(Target::description),
         "expected_stdout": check.and_then(|c| c.expected_stdout.as_ref()),
         "capture_after_stdout": check.and_then(|c| c.capture_after_stdout.as_ref()),
         "monitored": !spec.protected_paths.is_empty(),
@@ -136,12 +146,14 @@ pub enum Control {
         #[serde(default)]
         priority: Priority,
         from_baseline: Option<BaselineSource>,
+        goal: Option<GoalInput>,
     },
     Steer {
         project: Id,
         objective: Id,
         revision: u32,
         title: String,
+        goal: Option<GoalInput>,
     },
     Plan {
         project: Id,
@@ -765,11 +777,15 @@ impl Runtime {
                     &objects,
                     vec![
                         Action::Snapshot { snapshot },
-                        Action::Objective {
+                        Action::Goal {
                             id: objective.clone(),
                             title,
                             priority: Priority::Directed,
                             revision: 1,
+                            goal: Goal {
+                                persistent: true,
+                                target: None,
+                            },
                         },
                     ],
                 )?;
@@ -814,14 +830,15 @@ impl Runtime {
                 title,
                 priority,
                 from_baseline,
+                goal,
             } => {
                 let id = id();
-                let action = Action::Objective {
-                    id: id.clone(),
-                    title,
-                    priority,
-                    revision: 1,
+                let policy = if let Some(input) = goal {
+                    input.resolve(&self.access(&project)?.spec)?
+                } else {
+                    None
                 };
+                let action = goals::objective(id.clone(), 1, title, priority, policy);
                 if let Some(source) = from_baseline {
                     self.baseline_objective(&project, action, &source)?;
                 } else {
@@ -834,6 +851,7 @@ impl Runtime {
                 objective,
                 revision,
                 title,
+                goal,
             } => {
                 let v = self.access(&project)?;
                 ensure!(
@@ -845,6 +863,13 @@ impl Runtime {
                     "requires a maintainer"
                 );
                 let o = v.objectives.get(&objective).context("unknown objective")?;
+                let policy = match goal {
+                    Some(input) => input.resolve(&v.spec)?,
+                    None => v.goals.get(&objective).cloned(),
+                };
+                if let Some(g) = &policy {
+                    g.check(&v.spec)?;
+                }
                 ensure!(
                     o.revision == revision,
                     "objective changed. Reopen its current revision before editing"
@@ -865,12 +890,13 @@ impl Runtime {
                 }
                 self.event(
                     &project,
-                    Action::Objective {
-                        id: objective,
+                    goals::objective(
+                        objective,
+                        o.revision.checked_add(1).context("too many revisions")?,
                         title,
-                        priority: Priority::Directed,
-                        revision: o.revision.checked_add(1).context("too many revisions")?,
-                    },
+                        Priority::Directed,
+                        policy,
+                    ),
                 )?;
                 self.interrupt_obsolete(&project);
             }

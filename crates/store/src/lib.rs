@@ -136,7 +136,8 @@ fn index(db: &Connection, project: &str, id: &str, action: &Action) -> Result<()
         Action::Question { text, .. } => ("Open question", text),
         Action::Answer { text, .. } => ("Maintainer guidance", text),
         Action::Reopen { reason, .. } => ("Reopened work", reason),
-        Action::Objective { title, .. } => ("Objective", title),
+        Action::Objective { title, .. } | Action::Goal { title, .. } => ("Objective", title),
+        Action::Continue { summary, .. } => ("Next step", summary),
         _ => return Ok(()),
     };
     db.execute(

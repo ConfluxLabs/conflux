@@ -45,7 +45,7 @@
           <button class="list-item bare" onclick={()=>ws.open('task',bid.task)}>
             <div class="grow"><strong>{view?.tasks[bid.task]?.work.title}</strong>
               <small>{ws.name(bid.agent)} · {Math.round(bid.probability/100)}% estimated success · {number(bid.estimated_tokens)} tokens · {bid.estimated_seconds}s</small>
-              <small>{Math.round(bid.first_pass/100)}% estimated first pass · {bid.review_effort<2500?'Low':bid.review_effort<5000?'Moderate':'High'} review effort · {bid.funding.route==='local'?'Local model':bid.funding.route==='metered'?'Capped metered use':'Included allowance'}{bid.funding.scarcity>=6000?' · Conserving calls':''}</small></div>
+              <small>{Math.round(bid.first_pass/100)}% estimated first pass · {bid.review_effort<2500?'Low':bid.review_effort<5000?'Moderate':'High'} review effort · {bid.funding.route==='local'?'Local model':bid.funding.route==='metered'?'Capped metered use':'Included allowance'}{bid.funding.scarcity>=6000?' · Conserving calls':''}{bid.continuing?' · Returning author':''}</small></div>
             <Badge value={bid.exploring?'exploring':'score'} text={bid.exploring?'Exploration':(bid.score/10000).toFixed(1)+' pts'}/>
           </button>
         {:else}<p>{d.blocked||'No eligible unclaimed tasks for this node.'}</p>{/each}

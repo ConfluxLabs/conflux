@@ -24,6 +24,48 @@ class SelfProject(unittest.TestCase):
                     trial.main()
                     self.assertEqual(run.call_args.args[0].check_adoption, bool(option))
 
+    def test_measured_work_is_a_separate_code_scenario(self):
+        args = ["verify_local_team.py", "--daemon", "unused", "--vm", "unused",
+                "--worker", "unused", "--image", "unused", "--weights", "unused", "--measured"]
+        with patch.object(trial, "test") as run:
+            for flag in ["--self-project", "--boarding", "--multi", "--large", "--broad"]:
+                with patch("sys.argv", [*args, flag]), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        trial.main()
+            run.assert_not_called()
+            with patch("sys.argv", args):
+                trial.main()
+            self.assertTrue(run.call_args.args[0].code)
+            self.assertTrue(run.call_args.args[0].measured)
+
+    def test_measured_work_checks_receipts_against_real_bytes(self):
+        node = Mock()
+        metric = dict(check="destination", comparison="at_most", value="32.0")
+        evidence = [dict(proof=x) for x in ["test", "one", "two"]]
+        votes = {f["proof"]: dict(reruns=[f], reviewer=f["proof"]) for f in evidence[1:]}
+        candidate = dict(artifact="result", measurement=metric, checks=evidence[:1], reviews=votes)
+        progress = dict(phase="Awaiting integration", candidate="change",
+                        observations=[dict(f, available=True, reviewer=f["proof"] if n else None)
+                                      for n, f in enumerate(evidence)])
+        state = dict(view=dict(candidates=dict(change=candidate), goals=dict(request=dict(target=metric))),
+                     goal_status=dict(request=progress))
+        report = dict(status=0, artifact="result", stdout="2\n")
+        node.rpc.return_value = dict(report=report, validation=dict(problem=None, historical=False, goal="limit"))
+        result = dict(changes=[dict(path="route.sh", data="YQo=")])
+        with patch("builtins.print"):
+            trial.check_measurements(node, "repo", "request", state, "change", result)
+        self.assertEqual(node.rpc.call_count, 3)
+        progress["observations"][1]["reviewer"] = "two"
+        with self.assertRaisesRegex(RuntimeError, "attributes"):
+            trial.check_measurements(node, "repo", "request", state, "change", result)
+        progress["observations"][1]["reviewer"] = "one"
+        report["stdout"] = "1"
+        with self.assertRaisesRegex(RuntimeError, "disagrees"):
+            trial.check_measurements(node, "repo", "request", state, "change", result)
+        votes["two"]["reruns"] = [evidence[0]]
+        with self.assertRaisesRegex(RuntimeError, "inconsistent"):
+            trial.check_measurements(node, "repo", "request", state, "change", result)
+
     def test_checkout_with_an_origin_is_never_modified(self):
         with tempfile.TemporaryDirectory(prefix="cf-guard-") as directory:
             root = Path(directory).resolve()

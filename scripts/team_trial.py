@@ -105,6 +105,12 @@ def verify_scope(state, fixture, owner, *, released=None):
     reference = next(iter(fixture["objectives"].values()))
     require(obj["title"] == reference["title"] and obj["revision"] == 1,
             "The objective differs from the local exercise")
+    # IDs differ across installations. Compare the agreed goal itself so a
+    # remote peer cannot add an extra continuation grant or a different check.
+    local_goal = fixture.get("goals", {}).get(next(iter(fixture["objectives"])))
+    expected_goals = {} if local_goal is None else {next(iter(view["objectives"])): local_goal}
+    require(view.get("goals", {}) == expected_goals,
+            "The goal or measurement differs from the local exercise")
     order = view.get("publication_order", [])
     if released is not None:
         # Detaching removes the local snapshot grant. The dashboard's

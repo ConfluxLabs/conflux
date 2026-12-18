@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-model"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "conflux-supervision"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "libc",
 ]

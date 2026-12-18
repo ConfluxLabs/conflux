@@ -17,6 +17,7 @@ fn recorded() -> (View, Agent) {
         epoch: v.epoch,
         updated: 10,
         contributors: Default::default(),
+        restored_draft: None,
         checkpoint: None,
         artifact: None,
         suspended: false,
@@ -56,6 +57,7 @@ fn recorded() -> (View, Agent) {
         published: false,
         reopened: false,
         rebased_from: None,
+        measurement: None,
         invalidated_by: None,
     };
     v.attempts.insert(attempt.id.clone(), attempt);
@@ -207,4 +209,80 @@ fn shared_bid_history_matches_individual_scores_in_each_domain() {
             );
         }
     }
+}
+
+#[test]
+fn continuity_preserves_reviewers_without_overriding_budget_or_hardware() {
+    let (mut view, agent) = recorded();
+    let (_, mut cap, t) = fixtures();
+    view.spec = ProjectSpec::observe("Timetable", "Keep timetables concise");
+    view.spec.repos.push(Repository {
+        name: "demo".into(),
+        branch: "main".into(),
+        remote: "fixture/demo".into(),
+        revision: "a".repeat(40),
+        inputs: vec!["src".into()],
+        writable: vec!["src".into()],
+        generated: vec![],
+        excluded: vec![],
+    });
+    view.objectives.insert(
+        t.objective.clone(),
+        Objective {
+            id: t.objective.clone(),
+            title: t.work.title.clone(),
+            priority: t.priority,
+            revision: t.revision,
+            created: 1,
+            planned: true,
+        },
+    );
+    view.goals.insert(
+        t.objective.clone(),
+        Goal {
+            persistent: true,
+            target: None,
+        },
+    );
+    let a = view.attempts.get_mut("a").unwrap();
+    a.basis = digest(&view.spec);
+    a.result = None;
+    a.artifact = Some("f".repeat(64));
+    a.suspended = true;
+    view.continuations.push(a.id.clone());
+    view.recovery_points.insert(t.id.clone(), a.id.clone());
+    view.candidates.clear();
+    let mut other = agent.clone();
+    other.node = "b".repeat(64);
+    let normal = score(&view, &t, &other, &cap, 70, 1).unwrap();
+    let repeat = score(&view, &t, &agent, &cap, 70, 1).unwrap();
+    assert!(repeat.continuing && !normal.continuing);
+    assert!(repeat.score > normal.score && repeat.score <= 1_000_000);
+    assert_eq!(repeat.probability, normal.probability);
+    let mut bids = queue(
+        &view,
+        &[(other.clone(), cap.clone()), (agent.clone(), cap.clone())],
+        70,
+        1,
+    );
+    assert_eq!(bids.remove(0), repeat);
+    cap.available = false;
+    assert_eq!(
+        queue(
+            &view,
+            &[(agent.clone(), cap.clone()), (other, fixtures().1)],
+            70,
+            1
+        ),
+        vec![normal]
+    );
+    cap.available = true;
+    cap.funding = Some(Funding::account(100, 100, None, 70, true));
+    assert!(!score(&view, &t, &agent, &cap, 70, 1).unwrap().continuing);
+    cap.funding = None;
+    assert_eq!(score(&view, &t, &agent, &cap, 70, 1), Err("allowance"));
+    cap.funding = Some(Funding::LOCAL);
+    view.spec.vision.push_str("New project rules");
+    assert!(!score(&view, &t, &agent, &cap, 70, 1).unwrap().continuing);
+    assert_eq!(view.attempts_used(&t), 1);
 }

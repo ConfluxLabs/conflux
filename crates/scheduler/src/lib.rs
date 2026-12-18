@@ -206,6 +206,8 @@ pub struct Bid {
     pub score: u32,
     pub probability: u32,
     pub exploring: bool,
+    /// A small preference for reusing an author and preserving the review pool.
+    pub continuing: bool,
     pub estimated_tokens: u32,
     pub estimated_seconds: u32,
     pub urgency: u64,
@@ -259,7 +261,15 @@ pub fn score(
 ) -> Result<Bid, &'static str> {
     eligible(cap, agent, t)?;
     let exp = experience(view, agent, Some(&t.work.domain));
-    rank(t, agent, cap, bid_urgency(view, t, at), slot, &exp)
+    rank(
+        t,
+        agent,
+        cap,
+        bid_urgency(view, t, at),
+        slot,
+        &exp,
+        view.recovery(t),
+    )
 }
 
 fn rank(
@@ -269,6 +279,7 @@ fn rank(
     urgency: u64,
     slot: u64,
     exp: &Experience,
+    recovery: Option<&Attempt>,
 ) -> Result<Bid, &'static str> {
     let funding = cap.funding.ok_or("allowance")?;
     let stats = &exp.personal;
@@ -322,8 +333,14 @@ fn rank(
         * (1. - precision * (1. - posterior) * 0.14)
         * (1. - review_effort * 0.08)
         * (1. - funding.penalty());
+    // Do not give a metered route a spending preference. A fresh
+    // contributor can still take over whenever it has a better bid.
+    let continuing = recovery.is_some_and(|a| a.agent == id || a.contributors.contains(&id))
+        && funding.route != Route::Metered;
+    let utility = if continuing { utility * 1.04 } else { utility };
     Ok(Bid {
         agent: id,
+        continuing,
         task: t.id.clone(),
         funding,
         first_pass: (first * 10000.) as u32,
@@ -340,20 +357,7 @@ fn rank(
 /// A rejected attempt and a failed check both consume one retry. An explicit
 /// reopen starts a new round without erasing the previous attempt history.
 pub fn failures(view: &View, t: &Task) -> usize {
-    view.attempts
-        .values()
-        .filter(|a| {
-            a.task == t.id
-                && a.round == t.round
-                && (a.failure.is_some()
-                    || a.result.as_ref().is_some_and(|id| {
-                        matches!(
-                            view.candidates[id].gate(view.epoch, &view.spec),
-                            Gate::Failed | Gate::Rejected
-                        )
-                    }))
-        })
-        .count()
+    view.failed_attempts(t)
 }
 pub fn queue(view: &View, agents: &[(Agent, Capacity)], at: u64, slot: u64) -> Vec<Bid> {
     if view.paused {
@@ -386,11 +390,12 @@ pub fn queue(view: &View, agents: &[(Agent, Capacity)], at: u64, slot: u64) -> V
         if !matches!(
             view.state(t, at),
             State::Ready | State::Reopened | State::Suspended | State::Rejected
-        ) || failures(view, t) >= 3
+        ) || view.attempts_used(t) >= ROUND_LIMIT
         {
             continue;
         }
         let urgency = bid_urgency(view, t, at);
+        let previous = view.recovery(t);
         for (index, (a, c)) in agents.iter().enumerate() {
             if !view.spec.allowed_providers.contains(&a.provider)
                 || view.spec.check_agent_license(a).is_err()
@@ -401,7 +406,7 @@ pub fn queue(view: &View, agents: &[(Agent, Capacity)], at: u64, slot: u64) -> V
             let exp = profiles
                 .entry((index, &t.work.domain))
                 .or_insert_with(|| experience(view, a, Some(&t.work.domain)));
-            if let Ok(bid) = rank(t, a, c, urgency, slot, exp) {
+            if let Ok(bid) = rank(t, a, c, urgency, slot, exp, previous) {
                 bids.push(bid)
             }
         }

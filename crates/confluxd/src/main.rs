@@ -5,6 +5,7 @@ mod concurrency;
 mod connect;
 mod enrollment;
 mod focus;
+mod objective;
 mod recovery;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -308,10 +309,8 @@ enum Commands {
         candidate: String,
         output: PathBuf,
     },
-    Objective {
-        project: String,
-        title: String,
-    },
+    /// Queue work. Repository objectives can resume a new draft within the same attempt budget.
+    Objective(objective::Objective),
     Configure {
         file: PathBuf,
     },
@@ -745,9 +744,7 @@ async fn main() -> Result<()> {
             project.check()?;
             json!({"op":"create","spec":project})
         }
-        Commands::Objective { project, title } => {
-            json!({"op":"objective","project":project,"title":title,"priority":Priority::Directed})
-        }
+        Commands::Objective(options) => options.request(&dir)?,
         Commands::Ticket { project } => json!({"op":"ticket","project":project}),
         Commands::Pair { ticket } => json!({"op":"pair","ticket":ticket}),
         Commands::Stop => json!({"op":"stop_local"}),

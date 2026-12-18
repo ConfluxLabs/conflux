@@ -1,6 +1,6 @@
 use super::*;
 use conflux_providers::Binding;
-use conflux_scheduler::{Capacity, DispatchRank, WorkStep, can_review, failures, queue};
+use conflux_scheduler::{Capacity, DispatchRank, WorkStep, can_review, queue};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize)]
@@ -266,17 +266,38 @@ pub(crate) fn directed(priority: Priority) -> bool {
 pub(crate) struct Inputs(BTreeSet<Id>);
 impl Inputs {
     pub(crate) fn local(db: &Store, v: &View) -> Result<Self> {
-        if v.candidates.is_empty() && v.snapshot.is_none() {
+        if v.candidates.is_empty() && v.snapshot.is_none() && v.recovery_points.is_empty() {
             return Ok(Self(BTreeSet::new()));
         }
         Ok(Self(db.object_ids(&v.project)?.into_iter().collect()))
     }
+    pub(crate) fn contains(&self, object: &str) -> bool {
+        self.0.contains(object)
+    }
     pub(crate) fn snapshot(&self, v: &View) -> bool {
         v.snapshot.as_ref().is_some_and(|s| {
-            self.0.contains(&s.manifest) && s.chunks.iter().all(|id| self.0.contains(id))
+            self.contains(&s.manifest) && s.chunks.iter().all(|id| self.contains(id))
         })
     }
     pub(crate) fn task(&self, v: &View, t: &Task) -> bool {
+        // Signed references may arrive before encrypted drafts, diagnostics
+        // and source edits. Never spend a generation to rediscover them.
+        if let Some(previous) = v.recovery(t) {
+            if let Some(c) = v.correction(previous) {
+                if !self.candidate(v, c) {
+                    return false;
+                }
+            } else if !previous
+                .artifact
+                .as_ref()
+                .is_some_and(|id| self.0.contains(id))
+            {
+                return false;
+            }
+        }
+        self.dependencies(v, t)
+    }
+    pub(crate) fn dependencies(&self, v: &View, t: &Task) -> bool {
         t.work.depends.iter().all(|id| {
             v.tasks
                 .get(id)
@@ -500,7 +521,7 @@ impl Runtime {
                 let task = &v.tasks[&c.task];
                 if c.round != task.round
                     || !inputs.candidate(&v, c)
-                    || !inputs.task(&v, task)
+                    || !inputs.dependencies(&v, task)
                     || matches!(
                         v.state(task, now()),
                         State::Completed | State::Cancelled | State::Blocked | State::Superseded
@@ -576,7 +597,11 @@ impl Runtime {
                     _ => {}
                 }
             }
-            for o in v.objectives.values().filter(|o| !o.planned) {
+            for o in v
+                .objectives
+                .values()
+                .filter(|o| !o.planned && v.goal_problem(o).is_none())
+            {
                 let simple = prompts::prefer_splitter(&o.title, &v.spec);
                 for (id, b) in &pool {
                     let binding = b.binding();
@@ -666,13 +691,13 @@ impl Runtime {
                 }
             }
             for t in v.tasks.values() {
-                if failures(&v, t) >= 3
+                if v.attempts_used(t) >= ROUND_LIMIT
                     && matches!(
                         v.state(t, now()),
                         State::Rejected | State::Ready | State::Suspended | State::Reopened
                     )
                 {
-                    let _=self.event(p,Action::Question{task:t.id.clone(),round:t.round,text:"Three attempts failed in this round. Review the evidence, then reopen with guidance or cancel.".into()});
+                    let _=self.event(p,Action::Question{task:t.id.clone(),round:t.round,text:"This round used three work attempts. Review the evidence, then reopen with guidance or cancel.".into()});
                 }
             }
             if a.discover

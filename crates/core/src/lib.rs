@@ -1,6 +1,8 @@
 //! Portable organization records and deterministic state transitions.
 //! No network, model or host privileges live in this crate.
 mod domain;
+mod goals;
+pub use goals::*;
 mod licenses;
 mod projection;
 pub use domain::*;

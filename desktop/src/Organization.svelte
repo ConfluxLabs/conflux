@@ -4,6 +4,7 @@
   import Portrait from './Portrait.svelte';
   import TeamCoverage from './TeamCoverage.svelte';
   import Badge from './Badge.svelte';
+  import GoalProgress from './GoalProgress.svelte';
   import { Plus, ArrowUpRight, ChevronRight, KeyRound, ShieldCheck, ArrowDownToLine, Cpu, CircleDot,
     Sparkles, Flag, UsersRound, CheckCheck, Network, ArrowRight, FolderPlus, CircleCheck, PencilLine, Radio,
     TriangleAlert, ScrollText, ListTree, Clock3, CornerDownRight, Monitor, Activity, LockKeyhole } from '@lucide/svelte';
@@ -158,6 +159,7 @@
           <article class="objective">
             <div class="row"><Badge value={o.priority}/><span class="subtle">Revision {o.revision}</span><span class="space"></span><small>{elapsed(o.created,d.time)}</small></div>
             <h3>{o.title}</h3>
+            <GoalProgress {ws} objective={o.id}/>
             {#if p.total}
               <div class="row"><progress max={p.total} value={p.done}></progress><small>{p.done} / {p.total}</small></div>
             {:else}<div class="row muted"><Clock3 size={14}/>Awaiting a plan</div>{/if}

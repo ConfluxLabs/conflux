@@ -12,7 +12,7 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 | M1 · Organization | Peer enrollment, partitions, duplicate and reordered records, signed revocation, encrypted recovery | Exercise the target network and real peer identities |
 | M2 · Isolated execution | Apple VM edits, private checks, controlled file export and crash cleanup | Repeat resource and isolation checks on the intended Linux host |
 | M3 · Workforce | Four-model local team, onboarding, portraits and independent validation | Comparable authorized runs with Codex, Claude and Cursor |
-| M4 · Coordination | Parallel planning and assignment, corrective attempts, signed handoffs and dependency checks | Sustained broad objectives on more than one computer |
+| M4 · Coordination | Parallel planning and assignment, signed draft handoffs, corrections, numeric goals and dependency checks | Sustained broad objectives on more than one computer |
 | M5 · Integration | Approval gates, local Git publication, interrupted merge recovery | Protected GitHub branches, real required checks and recovery of a partial publication |
 | M6 · Resources | Simulated account limits, idle interruption and recovery, real storage pressure controls | Actual reset windows, provider reports and sustained heterogeneous load |
 | M7 · Game pilot | Pinned source checks, Studio preview and a separate asset and code exercise | Full representative change and gameplay validation on a trusted x86-64 Linux peer |
@@ -20,10 +20,12 @@ The preview supports a local, supervised workflow on committed inputs. Use a tes
 
 ## Exercised paths
 
-In the 0.1.9 preview on Apple Silicon, **263 default Rust tests** passed with **50 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Sixty-nine Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
+In the 0.1.10 preview on Apple Silicon, **273 default Rust tests** passed with **52 opt-in tests** skipped in the default run. The desktop is checked separately. The source dashboard passed the Svelte type check and production build. Seventy-five Python tests passed, including checks for secret-like text in Git history. These results describe the source preview. Hardware and live-service requirements below remain open.
 
 | Workflow | Observed result | Limits of this check |
 | --- | --- | --- |
+| [Measured objective](#persistent-work-and-measured-results) | Four local CPU models planned and reviewed a script change. Validation and two independent reruns measured 14 bytes against a 32-byte maximum. The exported proposal was 14 bytes. | Disposable Git project, one Mac, three private guest checks. The original checkout stayed untouched. |
+| [Persistent work](operations.md#continue-work-across-sessions) | Four peers resumed a draft after a restart, retained an accepted change to a conflicting file and corrected an over-limit result from 150 to 110. The two contributing agents could not approve their own change. | Scripted replies, real isolated checks and four encrypted profiles on one computer. The local test recorded a verified commit. |
 | [Agent limits](operations.md#active-agents-per-provider) | Three models on a Linux node with four job slots peaked at two active agents. Both finished after the limit dropped to one. The third started after both finished. All profiles and the new limit persisted across restart. The CLI also rejected out-of-range values and stale settings. | A [networkless Linux test](#shared-account-and-scheduled-reset) used simulated provider calls. No shared credentials or external requests. |
 | [Concurrent CPU agents](operations.md#active-agents-per-provider) | Four local models shared two agent slots on a ten-core Mac. With four threads per model, CPU pressure interrupted two attempts and the trial took 140.9 seconds. With three threads per model, two runs took 106.0 and 104.5 seconds with no interruptions. Both peaked at two active models and reused all four profiles in a second project after restart without another call. | One idle Mac on AC power, three device slots, 85% CPU threshold. Times include setup and restart. Results vary with the host and its other workloads. |
 | [Scheduled reset](#shared-account-and-scheduled-reset) | After a 100% usage report, a second agent waited for included access. With two local calls used, a background read showed 27% usage without a third call. The third required a local cap increase. The three calls reported 78 tokens in total, including repeated progress reports counted only once. | A synthetic subscription, two projects and a restarted daemon. No reset credits consumed. |
@@ -227,6 +229,7 @@ The team exercises use a private directory `WEIGHTS` containing the approved GGU
 
 ```sh
 python3 -B scripts/verify_local_team.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS" --boarding --timeout 1500
+python3 -B scripts/verify_local_team.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS" --measured --timeout 1500
 python3 -B scripts/verify_local_team.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS" --multi --timeout 1500
 python3 -B scripts/verify_distributed_team.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS"
 python3 -B scripts/verify_parallel.py --daemon "$BIN/confluxd" --vm "$CONFLUX_VM" --worker "$CONFLUX_WORKER" --image "$CONFLUX_IMAGE" --weights "$WEIGHTS" --broad
@@ -263,6 +266,18 @@ Use `--large` with the current guest image to exercise a Rust function surrounde
 
 Other opt-in fixtures include `verify_local_team.py --broad` for planning from a single paragraph, `--outline` for a generic parallel plan, `--pilot PARENT` for read-only game planning and `--gpu` to exercise a compiled accelerated backend. The Studio round trip and actual MCP mailbox fixture require the pinned dependencies described in the [station guide](../examples/station/README.md). To check the full pinned game export, use the game tools layer and run `CONFLUX_PILOT=/path/to/pinned/repositories cargo test --locked -p conflux-isolation --test studio pinned_export_baseline -- --ignored --nocapture`. This reads about 7 GiB into a networkless Linux guest, through the on-demand source layer. The Linux emulator checks in `scripts/test_x86_boot.py` use separate test overlays. They are not an execution backend for the daemon.
 
+### Persistent work and measured results
+
+Use `--measured` in the local team exercise above. The CLI submits an objective that requires the edited script to print the new destination and fit within 32 bytes. A private guest checks behavior and prints the file size. The test compares the original measurement and both independent reruns with the exact bytes in the exported proposal. A passing proposal should still be waiting for integration.
+
+With the private VM settings above, run both recovery scenarios from source.
+
+```sh
+cargo test --locked --release -p conflux-runtime --lib four_peers_resume -- --ignored --test-threads=1 --nocapture
+```
+
+These tests use scripted provider replies to control the timing of handoffs, four peer identities and real checks in disposable guests. A worker saves an unfinished edit and a next step. A different worker resumes after a restart. A command exits successfully with a reading of 150 against a maximum of 120. The agent must correct the result before independent review. The second case also changes one of the edited files in a sibling task. The changed file must keep its newly accepted content. The other edit should survive in the draft. This case also interrupts the worker immediately after reopening a moved draft and a rejected proposal. Neither conversion can consume another attempt, hide a conflict or erase the outstanding correction.
+
 ### Check the source dashboard
 
 This test builds the Svelte dashboard in a private temporary directory, starts an offline daemon with a disposable key and uses a headless Chromium window. It drives the same local commands as the app. The browser harness supplies substitutes for native file pickers and the Tauri connection. Use the installation checks above for the actual packaged shell.
@@ -274,6 +289,7 @@ python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE"
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario safeguards
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario providers
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario guests
+python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario goals
 python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE" --scenario scheduler
 ```
 
@@ -282,6 +298,7 @@ python3 -B scripts/verify_dashboard.py --binary "$BIN/confluxd" --cache "$CACHE"
 | `controls` (default) | Project setup, repeated objective entry, duplicate rejection, communication, decisions, permissions, Git previews, agent setup, resource controls, pause and restart. No model inference or guest launch. |
 | `safeguards` | Exercise stale checkout approval and review the files in a disposable snapshot. Simulate a pending upgrade, a moved install, an offline validator, recovered syncs, storage limits, Linux memory pressure and a failed check. The daemon stays offline. |
 | `guests` | The controls plus cancellation of a private VM diagnostic and two fresh guest checks. |
+| `goals` | Create a measured objective, reject malformed targets, check the final condition on the board, revise the comparison and turn persistence off and back on. A display fixture also checks links to individual results, missing evidence and a missed threshold despite exit code zero. |
 | `scheduler` | Import the pinned Rust workspace, grant only the specified inputs and preview 63 dependencies locally. Add `--prepare-registry` to allow 64 MiB of public registry traffic, run the actual Cargo tests and remove the layer. |
 | `self` | Read-only tests and the missing-test rehearsal through the regression objective form. Uses the initial Git commit. |
 | `coding` | The full local team, a proposed correction, evidence, two independent reviews, export to a disposable Git bundle and a Git integrity check. All four models must already be present. Use `--while-active` only in a quiet test window if you want to override the default ten-minute idle wait. |
@@ -332,6 +349,8 @@ python3 -B scripts/verify_peer_os.py --native "$BIN/confluxd" --linux "$LINUX_BI
   --bridge "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/examples/peer_bridge" \
   --rounds 24 --skew -90
 ```
+
+On 0.1.10, three five-round runs used guest clock offsets of −85, +47 and +90 seconds. The peers agreed on the signed goal, objective progress and 45 decisions across 30 process restarts and 197 dropped datagrams. Revocation prevented later access in all three runs. A previous emulator boot had stalled during x86 clock calibration. The harness can retry once when the early boot log stops at that specific error, before the guest has started the peer. It never replays a failed workflow.
 
 Use `--workflow` with a native daemon from a full offline team package and one or more partition rounds. Only that native node runs local models and private VMs. The Linux contributor must stay unenrolled, recover the patch and all three proof objects after a partition, verify matching decisions with the native node, see the adopted change in source search and lose access through the daemon after revocation. Both nodes need the same build with linked decisions. Set `--deadline` to increase the 1,800-second workflow allowance.
 

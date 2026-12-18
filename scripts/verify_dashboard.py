@@ -21,7 +21,7 @@ def options(argv=None):
     parser.add_argument("--fetch-tools", action="store_true",
                         help="Allow locked npm dependencies and the matching Playwright shell to download")
     parser.add_argument("--scenario", default="controls",
-                        choices=("controls", "safeguards", "guests", "coding", "self", "scheduler", "ollama", "focus", "connect", "providers"))
+                        choices=("controls", "safeguards", "guests", "coding", "self", "scheduler", "ollama", "focus", "connect", "providers", "goals"))
     parser.add_argument("--ollama-library", type=Path, help="Explicit read-only test library for the Ollama scenario")
     parser.add_argument("--ollama-tag", help="Exact local model:tag for the Ollama scenario")
     parser.add_argument("--approved-sha256", help="Weight digest you have checked and are licensed to use")
@@ -61,7 +61,7 @@ def environment(args, scratch, cache):
         for flag in ("LIMITS", "HOST_LIMITS", "UPGRADE", "RELOCATION",
                      "VALIDATION", "ACCESS", "SHARE"):
             env[f"CONFLUX_TEST_{flag}"] = "1"
-    elif args.scenario in {"focus", "connect", "providers"}:
+    elif args.scenario in {"focus", "connect", "providers", "goals"}:
         env["CONFLUX_TEST_" + args.scenario.upper()] = "1"
     elif args.scenario == "ollama":
         env.update(CONFLUX_TEST_OLLAMA=str(args.ollama_library.absolute()),

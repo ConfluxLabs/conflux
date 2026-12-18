@@ -151,6 +151,7 @@ async fn github_checks_identity_branch_and_receipts_over_http() -> Result<()> {
     };
     let c = Candidate {
         rebased_from: None,
+        measurement: None,
         id: "7".repeat(64),
         attempt: "a".into(),
         task: changes.task.clone(),

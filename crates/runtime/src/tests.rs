@@ -609,6 +609,7 @@ mod backlog;
 mod coverage;
 mod feedback;
 mod onboarding;
+mod persistence;
 pub(crate) mod publication;
 mod registry;
 mod weight_licenses;
@@ -1464,6 +1465,19 @@ async fn only_failure_before_provider_dispatch_releases_the_hold() -> Result<()>
         if sent {
             assert_eq!(ledger.outstanding.values().next().unwrap().micros, 900);
             assert!(exposure(&db, &b, true).is_err());
+            // A different generation can reach admission after the shared
+            // allowance was used up. No new request or failure is due.
+            let next = Job {
+                token: CancellationToken::new(),
+                ..job.clone()
+            };
+            assert!(
+                rt.generate(&next, &prompts::onboard(&b, &db.identity().id()), true)
+                    .await
+                    .is_err()
+            );
+            assert!(next.token.is_cancelled());
+            assert_eq!(db.allowance("test")?.outstanding.len(), 1);
         } else {
             assert!(job.token.is_cancelled());
             assert!(rt.state.lock().retry.contains_key("provider/remote"));
